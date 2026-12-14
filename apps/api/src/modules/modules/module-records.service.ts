@@ -4,7 +4,7 @@ import {
   updateModuleRecordRequestSchema,
   type AuthContext,
 } from "@sharebrain/contracts";
-import { documents, moduleRecords, projectModuleFields } from "@sharebrain/db/schema";
+import { auditLogs, documents, moduleRecords, projectModuleFields } from "@sharebrain/db/schema";
 import { and, asc, eq, isNull } from "drizzle-orm";
 
 import { ApiError } from "../../app/api-error";
@@ -19,6 +19,7 @@ import {
   assertModuleInProject,
   ensureProjectModule,
 } from "./module-access";
+import { ensureProjectIsActive } from "../projects/project-access";
 
 import type { DatabaseClient } from "@sharebrain/db";
 import type { ServerEnv } from "@sharebrain/config";
@@ -69,6 +70,7 @@ export class ModuleRecordsService {
 
   async create(auth: AuthContext, projectId: string, moduleId: string, input: unknown) {
     assertModuleEditor(auth);
+    await ensureProjectIsActive(this.db, auth, projectId);
     const module = await ensureProjectModule(this.db, auth, moduleId);
     assertModuleInProject(module, projectId);
     if (module.kind !== "timeline") {
@@ -121,6 +123,7 @@ export class ModuleRecordsService {
       )
       .limit(1);
     if (!existing) throw new ApiError("RECORD_NOT_FOUND", "记录不存在。", 404);
+    await ensureProjectIsActive(this.db, auth, existing.projectId);
 
     const fields = await this.getFields(auth, existing.moduleId);
     const patchValues =
@@ -148,6 +151,11 @@ export class ModuleRecordsService {
       .returning();
     if (!record) throw new ApiError("RECORD_UPDATE_FAILED", "记录更新失败。", 500);
 
+    if (payload.title !== undefined && payload.title !== existing.title) {
+      const now = new Date();
+      await this.db.insert(auditLogs).values({ tenantId: auth.tenantId, actorId: auth.userId, action: "module_record.title_updated", resourceType: "module_record", resourceId: record.id, projectId: record.projectId, documentId: null, metadata: { beforeTitle: existing.title, afterTitle: record.title }, ip: null, userAgent: null, createdBy: auth.userId, updatedBy: auth.userId, createdAt: now, updatedAt: now, deletedAt: null });
+    }
+
     await this.indexer.indexModuleRecord(auth, record.id);
     const recordDocuments = await this.db
       .select()
@@ -164,6 +172,9 @@ export class ModuleRecordsService {
 
   async remove(auth: AuthContext, recordId: string) {
     assertModuleEditor(auth);
+    const [existing] = await this.db.select({ projectId: moduleRecords.projectId }).from(moduleRecords).where(and(eq(moduleRecords.id, recordId), eq(moduleRecords.tenantId, auth.tenantId), isNull(moduleRecords.deletedAt))).limit(1);
+    if (!existing) throw new ApiError("RECORD_NOT_FOUND", "记录不存在。", 404);
+    await ensureProjectIsActive(this.db, auth, existing.projectId);
     const now = new Date();
     const [record] = await this.db
       .update(moduleRecords)

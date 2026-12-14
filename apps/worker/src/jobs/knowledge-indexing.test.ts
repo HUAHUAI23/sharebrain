@@ -1,3 +1,4 @@
+import {cleanupKnowledgeTargetRows} from "@sharebrain/db";
 // 验证知识索引的阶段提交、增量向量复用、失败退避与项目删除传播。
 import "@sharebrain/config/dotenv";
 
@@ -455,6 +456,13 @@ describe("knowledge indexing", () => {
       revisionId: null,
       reason: "deleted",
     });
+    expect(await processKnowledgeIndexJob(db, env, job)).toMatchObject({ skipped: "retained" });
+    expect(await db.select().from(documentChunks).where(eq(documentChunks.documentId, fixture.documentId))).toHaveLength(1);
+    // Purge must collect affected concepts and chunk IDs before cascading foreign keys remove them.
+    await db.transaction(async tx=>{
+      await cleanupKnowledgeTargetRows(tx,{tenantId:fixture.tenantId,targetType:"project",targetId:fixture.projectId,actorId:fixture.actorId});
+      await tx.delete(projects).where(eq(projects.id, fixture.projectId));
+    });
     await processKnowledgeIndexJob(db, env, job);
 
     expect(await db.select().from(documentChunks).where(
@@ -570,6 +578,13 @@ describe("knowledge indexing", () => {
       targetType: "document",
       targetId: fixture.documentId,
       reason: "deleted",
+    });
+    expect(await processKnowledgeIndexJob(db, env, job)).toMatchObject({ skipped: "retained" });
+    expect(await db.select().from(documentChunks).where(eq(documentChunks.documentId, fixture.documentId))).toHaveLength(1);
+    // Purge must collect affected concepts and chunk IDs before cascading foreign keys remove them.
+    await db.transaction(async tx=>{
+      await cleanupKnowledgeTargetRows(tx,{tenantId:fixture.tenantId,targetType:"document",targetId:fixture.documentId,actorId:fixture.actorId});
+      await tx.delete(documents).where(eq(documents.id, fixture.documentId));
     });
     await processKnowledgeIndexJob(db, env, job);
 

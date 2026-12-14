@@ -199,7 +199,8 @@ export class KnowledgeService {
           eq(projects.tenantId, auth.tenantId),
           isNull(knowledgeEdges.deletedAt),
           isNull(documents.deletedAt),
-          isNull(projects.deletedAt),
+          eq(projects.status, "active"),
+        isNull(projects.deletedAt),
         ))
         .orderBy(desc(knowledgeEdges.weight), asc(documents.title))
         .limit(100),
@@ -670,7 +671,8 @@ export class KnowledgeService {
           eq(documents.tenantId, auth.tenantId),
           eq(projects.tenantId, auth.tenantId),
           isNull(documents.deletedAt),
-          isNull(projects.deletedAt),
+          eq(projects.status, "active"),
+        isNull(projects.deletedAt),
           ...(query ? [ilike(documents.title, `%${query}%`)] : []),
         ))
         .orderBy(asc(documents.title))
@@ -697,7 +699,8 @@ export class KnowledgeService {
         ))
         .where(and(
           eq(projects.tenantId, auth.tenantId),
-          isNull(projects.deletedAt),
+          eq(projects.status, "active"),
+        isNull(projects.deletedAt),
           ...(query ? [ilike(projects.name, `%${query}%`)] : []),
         ))
         .orderBy(asc(projects.name))
@@ -856,6 +859,7 @@ export class KnowledgeService {
       const rows = await this.db.select({ id: projects.id }).from(projects).where(and(
         eq(projects.tenantId, auth.tenantId),
         projectCondition,
+        eq(projects.status, "active"),
         isNull(projects.deletedAt),
       )).limit(10_000);
       targets.push(...rows.map((row) => ({ targetType: "project" as const, targetId: row.id })));
@@ -902,7 +906,8 @@ export class KnowledgeService {
         ? await this.db.select({ id: projects.id }).from(projects).where(and(
             eq(projects.id, sourceId),
             eq(projects.tenantId, auth.tenantId),
-            isNull(projects.deletedAt),
+            eq(projects.status, "active"),
+        isNull(projects.deletedAt),
           )).limit(1)
         : await this.db.select({ id: knowledgeConcepts.id }).from(knowledgeConcepts).where(and(
             eq(knowledgeConcepts.id, sourceId),
@@ -944,7 +949,8 @@ export class KnowledgeService {
         .from(projects).where(and(
           eq(projects.tenantId, auth.tenantId),
           inArray(projects.id, projectIds),
-          isNull(projects.deletedAt),
+          eq(projects.status, "active"),
+        isNull(projects.deletedAt),
         )),
     ]);
     const labels = new Map<string, { label: string; projectId: string | null }>([

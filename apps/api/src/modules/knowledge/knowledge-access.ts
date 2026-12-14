@@ -18,7 +18,7 @@ export async function visibleProjects(
   return db
     .select({ id: projects.id, name: projects.name })
     .from(projects)
-    .where(and(eq(projects.tenantId, auth.tenantId), isNull(projects.deletedAt)));
+    .where(and(eq(projects.tenantId, auth.tenantId), eq(projects.status, "active"), isNull(projects.deletedAt)));
 }
 
 export async function visibleProjectIds(db: DatabaseClient, auth: AuthContext) {
@@ -37,6 +37,7 @@ export async function requireVisibleProject(
       and(
         eq(projects.id, projectId),
         eq(projects.tenantId, auth.tenantId),
+        eq(projects.status, "active"),
         isNull(projects.deletedAt),
       ),
     )
@@ -62,7 +63,7 @@ export async function mostRecentVisibleProject(
         eq(projectRecents.tenantId, auth.tenantId),
         eq(projectRecents.userId, auth.userId),
         inArray(projectRecents.projectId, visibleIds),
-        isNull(projectRecents.deletedAt),
+        eq(projects.status, "active"),
         isNull(projects.deletedAt),
       ),
     )

@@ -1,5 +1,5 @@
 // 同步清理已删除知识来源的派生数据，并让 Worker 重试时复用同一套规则。
-import { and, eq, inArray, or } from "drizzle-orm";
+import { and, eq, inArray, ne, or } from "drizzle-orm";
 
 import {
   documentChunks,
@@ -21,19 +21,21 @@ export async function cleanupKnowledgeTarget(
     targetType: "document" | "module_record" | "project";
     targetId: string;
     actorId: string;
+    preserveUserData?: boolean;
     now?: Date;
   },
 ) {
   return db.transaction((tx) => cleanupKnowledgeTargetRows(tx, input));
 }
 
-async function cleanupKnowledgeTargetRows(
+export async function cleanupKnowledgeTargetRows(
   db: KnowledgeCleanupClient,
   input: {
     tenantId: string;
     targetType: "document" | "module_record" | "project";
     targetId: string;
     actorId: string;
+    preserveUserData?: boolean;
     now?: Date;
   },
 ) {
@@ -118,10 +120,11 @@ async function cleanupKnowledgeTargetRows(
             )
           : undefined,
       ),
+      ...(input.preserveUserData ? [ne(knowledgeEdges.origin, "user")] : []),
     ),
   );
 
-  await db.delete(knowledgeSourceScores).where(and(
+  if (!input.preserveUserData) await db.delete(knowledgeSourceScores).where(and(
     eq(knowledgeSourceScores.tenantId, input.tenantId),
     input.targetType === "project"
       ? and(eq(knowledgeSourceScores.sourceType, "project"), eq(knowledgeSourceScores.sourceId, input.targetId))

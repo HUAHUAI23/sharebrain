@@ -4,6 +4,7 @@ import {
   claimKnowledgeIndexJobs,
   completeKnowledgeIndexJob,
   cleanupKnowledgeTarget,
+  replaceDocumentLinks,
   failKnowledgeIndexJob,
   summarizeKnowledgeIndexError,
 } from "@sharebrain/db";
@@ -13,7 +14,7 @@ import {
   documentRevisions,
   documents,
   documentVersions,
-  knowledgeEdges,
+
   knowledgeEmbeddings,
   moduleRecords,
   projects,
@@ -125,8 +126,15 @@ export async function processKnowledgeIndexJob(
   job: KnowledgeIndexJob,
   now = new Date(),
 ) {
-  if (job.reason === "deleted") {
-    return cleanupKnowledgeTargetForJob(db, job, now);
+  // A retained project may be archived, in the trash, or already restored.
+  // A missing revision is also not evidence of a deleted document.
+  if (job.targetType === "document" || job.targetType === "project" || job.reason === "deleted") {
+    const table = job.targetType === "document" ? documents : job.targetType === "project" ? projects : moduleRecords;
+    const [row] = await db.select({ deletedAt: table.deletedAt }).from(table)
+      .where(and(eq(table.id, job.targetId), eq(table.tenantId, job.tenantId))).limit(1);
+    if (!row) return cleanupKnowledgeTargetForJob(db, job, now);
+    if (job.targetType === "module_record" && row.deletedAt) return cleanupKnowledgeTargetForJob(db, job, now);
+    if (job.reason === "deleted" || row.deletedAt) return { skipped: "retained" as const };
   }
   if (job.targetType === "document") return indexDocument(db, env, job, now);
   if (job.targetType === "module_record") return indexModuleRecord(db, env, job, now);
@@ -140,7 +148,7 @@ async function indexDocument(
   now: Date,
 ) {
   const source = await getDocumentSource(db, job);
-  if (!source) return cleanupKnowledgeTargetForJob(db, { ...job, reason: "deleted" }, now);
+  if (!source) return { skipped: "unavailable" as const };
 
   const chunks = chunkPlateDocument({
     projectName: source.projectName,
@@ -204,6 +212,10 @@ async function indexDocument(
 
   // 先提交 FTS 读模型。Embedding 提供方失败时任务仍会退避，但关键词检索立即可用。
   const insertedChunks = await db.transaction(async (tx) => {
+    const [current] = await tx.select({ title: documents.title }).from(documents)
+      .where(and(eq(documents.id,job.targetId),eq(documents.tenantId,job.tenantId),isNull(documents.deletedAt)))
+      .for("update");
+    if(!current || current.title !== source.documentTitle) return null;
     if (reusedIds.size > 0) {
       await tx.update(documentChunks).set({
         chunkIndex: sql`-${documentChunks.chunkIndex} - 1`,
@@ -291,6 +303,7 @@ async function indexDocument(
     return rows;
   });
 
+  if(!insertedChunks)return {skipped:"source_changed" as const};
   const existingVectorByOwner = new Map(existingVectors.map((vector) => [vector.ownerId, vector.embedding]));
   const vectors: Array<number[] | null> = insertedChunks.map((chunk) =>
     existingVectorByOwner.get(chunk.id) ?? null);
@@ -474,7 +487,7 @@ async function indexProject(
       ),
     )
     .limit(1);
-  if (!project) return cleanupKnowledgeTargetForJob(db, { ...job, reason: "deleted" }, now);
+  if (!project) return { skipped: "unavailable" as const };
   const content = [project.name, project.description, ...project.tags].filter(Boolean).join("\n");
   return indexSimpleEntity(db, env, job, { projectId: project.id, content, now });
 }
@@ -662,90 +675,6 @@ async function replaceWorkerSearchItem(
     createdAt: input.now,
     updatedAt: input.now,
   });
-}
-
-async function replaceDocumentLinks(
-  db: Pick<DatabaseClient, "delete" | "insert" | "select">,
-  input: {
-    tenantId: string;
-    projectId: string;
-    documentId: string;
-    plateJson: unknown;
-    actorId: string;
-    now: Date;
-  },
-) {
-  await db.delete(knowledgeEdges).where(
-    and(
-      eq(knowledgeEdges.tenantId, input.tenantId),
-      eq(knowledgeEdges.sourceType, "document"),
-      eq(knowledgeEdges.sourceId, input.documentId),
-      eq(knowledgeEdges.relation, "links"),
-      eq(knowledgeEdges.origin, "parser"),
-    ),
-  );
-  const links = collectDocumentLinks(input.plateJson);
-  if (links.size === 0) return;
-  const targets = await db
-    .select({ id: documents.id, projectId: documents.projectId })
-    .from(documents)
-    .where(
-      and(
-        eq(documents.tenantId, input.tenantId),
-        inArray(documents.id, [...links.keys()]),
-        isNull(documents.deletedAt),
-      ),
-    );
-  for (const target of targets) {
-    if (target.id === input.documentId) continue;
-    await db.insert(knowledgeEdges).values({
-      tenantId: input.tenantId,
-      sourceType: "document",
-      sourceId: input.documentId,
-      sourceProjectId: input.projectId,
-      targetType: "document",
-      targetId: target.id,
-      targetProjectId: target.projectId,
-      relation: "links",
-      weight: 1,
-      origin: "parser",
-      status: "active",
-      evidence: { kind: "link", blockIds: links.get(target.id) ?? [] },
-      computedAt: input.now,
-      createdBy: input.actorId,
-      updatedBy: input.actorId,
-      createdAt: input.now,
-      updatedAt: input.now,
-    });
-  }
-}
-
-const DOCUMENT_LINK = /\/documents\/([0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})(?:$|[/?#])/iu;
-
-function collectDocumentLinks(value: unknown) {
-  const result = new Map<string, string[]>();
-  const visit = (node: unknown, inheritedBlockId?: string) => {
-    if (Array.isArray(node)) {
-      node.forEach((child) => visit(child, inheritedBlockId));
-      return;
-    }
-    if (!node || typeof node !== "object") return;
-    const record = node as Record<string, unknown>;
-    const blockId = typeof record.id === "string" ? record.id : inheritedBlockId;
-    const href = typeof record.url === "string"
-      ? record.url
-      : typeof record.href === "string"
-        ? record.href
-        : "";
-    const match = href.match(DOCUMENT_LINK);
-    const targetId = match?.[1];
-    if (targetId) {
-      result.set(targetId, [...new Set([...(result.get(targetId) ?? []), ...(blockId ? [blockId] : [])])]);
-    }
-    visit(record.children, blockId);
-  };
-  visit(value);
-  return result;
 }
 
 function meanVector(vectors: number[][]) {

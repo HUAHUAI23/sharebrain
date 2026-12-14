@@ -26,6 +26,7 @@ import { and, desc, eq, inArray, isNull, lt } from "drizzle-orm";
 
 import { ApiError } from "../../app/api-error";
 import { DocumentVersionsService } from "./document-versions.service";
+import { ensureProjectForRead } from "../projects/project-access";
 
 import type { ServerEnv } from "@sharebrain/config";
 import type { DatabaseClient } from "@sharebrain/db";
@@ -309,7 +310,7 @@ export class DocumentActivitiesService {
 
   private async ensureDocument(auth: AuthContext, documentId: string) {
     const [document] = await this.db
-      .select({ id: documents.id })
+      .select({ id: documents.id, projectId: documents.projectId })
       .from(documents)
       .where(
         and(
@@ -320,6 +321,7 @@ export class DocumentActivitiesService {
       )
       .limit(1);
     if (!document) throw new ApiError("DOCUMENT_NOT_FOUND", "文档不存在。", 404);
+    await ensureProjectForRead(this.db, auth, document.projectId);
     return document;
   }
 }

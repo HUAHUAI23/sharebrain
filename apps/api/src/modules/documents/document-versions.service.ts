@@ -23,6 +23,7 @@ import {
 import { and, desc, eq, gt, inArray, isNotNull, isNull, lt, lte, sql } from "drizzle-orm";
 
 import { ApiError } from "../../app/api-error";
+import { ensureProjectForRead, ensureProjectIsActive } from "../projects/project-access";
 
 import type { ServerEnv } from "@sharebrain/config";
 import { materializeDocumentRevision, type DatabaseClient } from "@sharebrain/db";
@@ -194,7 +195,8 @@ export class DocumentVersionsService {
     input: CreateDocumentVersionRestoreOperation,
   ) {
     this.assertRestoreEnabled(auth);
-    await this.ensureDocument(auth, documentId);
+    const document = await this.ensureDocument(auth, documentId);
+    await ensureProjectIsActive(this.db, auth, document.projectId);
     this.assertRestoreSource(source);
     const [revision] = await this.db
       .select({ id: documentRevisions.id, formatVersion: documentRevisions.formatVersion })
@@ -665,7 +667,7 @@ export class DocumentVersionsService {
 
   private async ensureDocument(auth: AuthContext, documentId: string) {
     const [document] = await this.db
-      .select({ id: documents.id })
+      .select({ id: documents.id, projectId: documents.projectId })
       .from(documents)
       .where(
         and(
@@ -676,6 +678,7 @@ export class DocumentVersionsService {
       )
       .limit(1);
     if (!document) throw new ApiError("DOCUMENT_NOT_FOUND", "文档不存在。", 404);
+    await ensureProjectForRead(this.db, auth, document.projectId);
     return document;
   }
 }

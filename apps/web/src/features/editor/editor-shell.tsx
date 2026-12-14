@@ -1,3 +1,4 @@
+import {DocumentRelationsPanel} from "./document-relations-panel";
 // 组合文档元数据、Plate/Yjs 协作和历史面板，并配置长文档渲染预算。
 import { YjsPlugin } from "@platejs/yjs/react";
 import {
@@ -32,6 +33,7 @@ import {
   projectDocumentVersionValue,
   type DocumentDiscussionsResponse,
   type MarkDocumentDiscussionsReadResponse,
+  type Project,
   type TenantMember,
 } from "@sharebrain/contracts";
 import { m } from "@sharebrain/i18n";
@@ -54,7 +56,7 @@ import {
 } from "react";
 import * as Y from "yjs";
 
-import { apiRequest, queryKeys } from "../../lib/api-client";
+import { apiRequest, queryKeys,refreshDocuments } from "../../lib/api-client";
 import { runtimeEnv } from "../../lib/runtime-env";
 import { AccountMenu } from "../account/account-menu";
 import { toEditorDiscussions, useEditorDiscussionsBridge } from "./editor-discussions";
@@ -202,6 +204,7 @@ type EditorShellProps = {
 };
 
 export function EditorShell({ projectId, moduleId, documentId, recordId, onNavigate }: EditorShellProps) {
+  const project = useQuery({ queryKey: queryKeys.project(projectId), queryFn: () => apiRequest<Project>(`/api/projects/${projectId}`) });
   const me = useQuery({
     queryKey: queryKeys.me,
     queryFn: () => apiRequest<MeResponse>("/api/me"),
@@ -254,6 +257,8 @@ export function EditorShell({ projectId, moduleId, documentId, recordId, onNavig
   }
 
   return (
+    <>
+    <DocumentRelationsPanel key={"relations-"+documentId} readOnly={!project.data?.capabilities?.canEditContent} documentId={documentId} onNavigate={onNavigate} />
     <DocumentEditor
       key={documentId}
       projectId={projectId}
@@ -264,6 +269,7 @@ export function EditorShell({ projectId, moduleId, documentId, recordId, onNavig
       capabilities={me.data.capabilities}
       user={me.data.user}
       initialDocument={document.data}
+      projectArchived={!project.data?.capabilities?.canEditContent}
       {...(documentPreview.data
         ? { initialPreview: documentPreview.data.plateJson }
         : {})}
@@ -272,6 +278,7 @@ export function EditorShell({ projectId, moduleId, documentId, recordId, onNavig
       members={members.data?.items ?? emptyMembers}
       onNavigate={onNavigate}
     />
+    </>
   );
 }
 
@@ -284,6 +291,7 @@ type DocumentEditorProps = {
   capabilities?: MeResponse["capabilities"];
   user: MeResponse["user"];
   initialDocument: DocumentMetadataResponse;
+  projectArchived: boolean;
   initialPreview?: unknown[];
   initialDiscussions: TDiscussion[];
   initialReadStates: TDiscussionReadState[];
@@ -300,6 +308,7 @@ function DocumentEditor({
   capabilities,
   user,
   initialDocument,
+  projectArchived,
   initialPreview,
   initialDiscussions,
   initialReadStates,
@@ -605,7 +614,15 @@ function DocumentEditor({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editor, documentId]);
 
+  const queuedTitle = useRef(initialDocument.title);
   const saveTitle = useMutation({
+    scope:{id:"title-"+documentId},
+    onError:(_,nextTitle)=>{
+      if(queuedTitle.current===nextTitle){
+        queuedTitle.current=savedTitleRef.current;
+        setTitle(current=>current.trim()===nextTitle?savedTitleRef.current:current);
+      }
+    },
     mutationFn: (nextTitle: string) =>
       apiRequest(`/api/documents/${documentId}`, {
         method: "PATCH",
@@ -613,27 +630,26 @@ function DocumentEditor({
       }),
     async onSuccess(_, nextTitle) {
       savedTitleRef.current = nextTitle;
-      await queryClient.invalidateQueries({ queryKey: queryKeys.documents(projectId, moduleId, recordId) });
+      await refreshDocuments(queryClient,projectId,moduleId,documentId);
     },
   });
 
-  useEffect(() => {
-    const nextTitle = title.trim();
+  const commitTitle = useCallback((value:string)=>{
+    const next=value.trim();
+    if(projectArchived||!next||next===queuedTitle.current)return;
+    queuedTitle.current=next;
+    saveTitle.mutate(next);
+  },[projectArchived,saveTitle.mutate]);
 
-    if (!nextTitle || nextTitle === savedTitleRef.current) {
-      return;
-    }
-
-    const timer = setTimeout(() => {
-      saveTitle.mutate(nextTitle);
-    }, 600);
-
-    return () => clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [title]);
+  useEffect(()=>{
+    const timer=setTimeout(()=>commitTitle(title),600);
+    return ()=>clearTimeout(timer);
+  },[title,commitTitle]);
 
   const handleTitleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if(event.key==="Escape"&&!event.nativeEvent.isComposing){setTitle(queuedTitle.current);return}
     if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+    commitTitle(title);
     if (!editorReady) return;
 
     event.preventDefault();
@@ -754,6 +770,7 @@ function DocumentEditor({
                     type: "project",
                     projectId,
                     moduleId,
+                    ...(initialDocument.folderId ? {folderId:initialDocument.folderId} : {}),
                     ...(recordId ? { recordId } : {}),
                   })
                 }
@@ -787,8 +804,11 @@ function DocumentEditor({
             </div>
           </NotionToolbar>
           <article className="markdown-editor">
+            {saveTitle.isError&&<p role="alert">{m.project_action_error()}</p>}
             <Input
               value={title}
+              onBlur={()=>{if(!title.trim())setTitle(queuedTitle.current);else commitTitle(title)}}
+              disabled={projectArchived}
               onChange={(event) => setTitle(normalizeDocumentTitleInput(event.target.value))}
               onKeyDown={handleTitleKeyDown}
               aria-label={m.module_document_title_aria()}
@@ -797,7 +817,7 @@ function DocumentEditor({
             <EditorContainer variant="document" className="min-h-[70vh] min-w-0">
               <Editor
                 variant="none"
-                readOnly={!editorReady}
+                readOnly={!editorReady || projectArchived}
                 aria-hidden={!editorReady ? true : undefined}
                 className={`min-h-[56vh] min-w-0 w-full px-[var(--editor-content-gutter)] pt-0 pb-36 text-base leading-7 text-foreground ${
                   editorReady ? "" : "pointer-events-none absolute inset-0 invisible"

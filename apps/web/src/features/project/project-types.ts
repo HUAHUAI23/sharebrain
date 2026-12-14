@@ -6,5 +6,6 @@ export type ModuleViewProps = {
   projectId: string;
   moduleId: string;
   module?: ProjectModule;
+  readOnly?: boolean;
   onNavigate: (view: WorkspaceView) => void;
 };

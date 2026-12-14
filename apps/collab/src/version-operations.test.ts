@@ -159,6 +159,7 @@ describe("document version operation executor", () => {
         documentId,
         userId: env.DEV_AUTH_USER_ID,
         role: "editor",
+        readOnly: false,
       },
       operationId,
     );
@@ -189,6 +190,7 @@ describe("document version operation executor", () => {
         documentId,
         userId: env.DEV_AUTH_USER_ID,
         role: "editor",
+        readOnly: false,
       },
       operationId,
     );
@@ -216,6 +218,7 @@ describe("document version operation executor", () => {
           documentId,
           userId: env.DEV_AUTH_USER_ID,
           role: "editor",
+        readOnly: false,
         },
         conflictOperationId,
       ),
@@ -229,6 +232,7 @@ describe("document version operation executor", () => {
           documentId: crypto.randomUUID(),
           userId: env.DEV_AUTH_USER_ID,
           role: "editor",
+        readOnly: false,
         },
         conflictOperationId,
       ),
@@ -242,6 +246,7 @@ describe("document version operation executor", () => {
           documentId,
           userId: crypto.randomUUID(),
           role: "editor",
+        readOnly: false,
         },
         conflictOperationId,
       ),
@@ -255,6 +260,7 @@ describe("document version operation executor", () => {
           documentId,
           userId: env.DEV_AUTH_USER_ID,
           role: "viewer",
+        readOnly: false,
         },
         conflictOperationId,
       ),
@@ -268,6 +274,7 @@ describe("document version operation executor", () => {
         documentId,
         userId: env.DEV_AUTH_USER_ID,
         role: "editor",
+        readOnly: false,
       },
       conflictOperationId,
     );
@@ -298,6 +305,7 @@ describe("document version operation executor", () => {
         documentId,
         userId: env.DEV_AUTH_USER_ID,
         role: "editor",
+        readOnly: false,
       },
       forceOperationId,
     );
@@ -361,6 +369,7 @@ describe("document version operation executor", () => {
         documentId,
         userId: env.DEV_AUTH_USER_ID,
         role: "editor",
+        readOnly: false,
       },
       activityOperationId,
     );
@@ -401,6 +410,7 @@ describe("document version operation executor", () => {
         documentId,
         userId: env.DEV_AUTH_USER_ID,
         role: "editor",
+        readOnly: false,
       },
       expiredOperationId,
     );

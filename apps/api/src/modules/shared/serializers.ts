@@ -1,5 +1,6 @@
 import type {
   DocumentDetail,
+  DocumentFolder,
   DocumentPreview,
   DocumentMetadata,
   DocumentSummary,
@@ -14,6 +15,7 @@ import type {
 } from "@sharebrain/contracts";
 import type {
   documents,
+  documentFolders,
   documentVersions,
   mediaObjects,
   moduleRecords,
@@ -51,7 +53,7 @@ export function serializeProject(row: Select<typeof projects>): Project {
     tenantId: row.tenantId,
     name: row.name,
     description: row.description,
-    status: row.status,
+    status: row.status as Project["status"],
     tags: row.tags,
     ownerId: row.ownerId,
     updatedAt: toIso(row.updatedAt),
@@ -117,17 +119,38 @@ export function serializeModule(
   };
 }
 
-export function serializeDocumentSummary(row: Select<typeof documents>): DocumentSummary {
+export function serializeDocumentSummary(
+  row: Select<typeof documents>,
+  breadcrumb: string[] = [],
+): DocumentSummary {
   return {
     id: row.id,
     projectId: row.projectId,
     moduleId: row.moduleId,
     moduleRecordId: row.moduleRecordId,
-    parentId: row.parentId,
+    folderId: row.folderId,
+    breadcrumb,
     title: row.title,
     status: row.status as DocumentSummary["status"],
     visibility: row.visibility as DocumentSummary["visibility"],
     sortKey: row.sortKey,
+    updatedAt: toIso(row.updatedAt),
+  };
+}
+
+export function serializeDocumentFolder(
+  row: Select<typeof documentFolders>,
+  counts: { childCount: number; documentCount: number },
+): DocumentFolder {
+  return {
+    id: row.id,
+    projectId: row.projectId,
+    moduleId: row.moduleId,
+    parentFolderId: row.parentFolderId,
+    name: row.name,
+    sortKey: row.sortKey,
+    childCount: counts.childCount,
+    documentCount: counts.documentCount,
     updatedAt: toIso(row.updatedAt),
   };
 }

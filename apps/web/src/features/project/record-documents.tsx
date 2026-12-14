@@ -14,7 +14,7 @@ type RecordDocumentsProps = ModuleViewProps & {
   recordId: string;
 };
 
-export function RecordDocuments({ projectId, moduleId, recordId, onNavigate }: RecordDocumentsProps) {
+export function RecordDocuments({ projectId, moduleId, recordId, onNavigate, readOnly }: RecordDocumentsProps) {
   const queryClient = useQueryClient();
   const [title, setTitle] = useState("");
   const [createError, setCreateError] = useState<string | null>(null);
@@ -50,25 +50,32 @@ export function RecordDocuments({ projectId, moduleId, recordId, onNavigate }: R
           className="w-fit grid-cols-[14px_minmax(0,1fr)] px-1.5 py-1 text-[13px] text-[color-mix(in_oklab,var(--foreground)_72%,var(--background))]"
           key={document.id}
         >
-          <button type="button" onClick={() => onNavigate({ type: "document", projectId, moduleId, recordId, documentId: document.id })}>
+          <button
+            type="button"
+            onClick={() =>
+              onNavigate({ type: "document", projectId, moduleId, recordId, documentId: document.id })
+            }
+          >
             <FileText size={14} />
             <span className="truncate">{document.title}</span>
           </button>
         </NotionListRow>
       ))}
-      <NotionCreateRow
-        value={title}
-        onValueChange={(value) => {
-          setTitle(value);
-          setCreateError(null);
-        }}
-        onCreate={() => createDocument.mutate(title.trim() || m.document_untitled())}
-        placeholder={m.document_create_placeholder()}
-        ariaLabel={m.document_create_aria()}
-        isPending={createDocument.isPending}
-        error={createError}
-        compact
-      />
+      {!readOnly && (
+        <NotionCreateRow
+          value={title}
+          onValueChange={(value) => {
+            setTitle(value);
+            setCreateError(null);
+          }}
+          onCreate={() => createDocument.mutate(title.trim() || m.document_untitled())}
+          placeholder={m.document_create_placeholder()}
+          ariaLabel={m.document_create_aria()}
+          isPending={createDocument.isPending}
+          error={createError}
+          compact
+        />
+      )}
     </div>
   );
 }

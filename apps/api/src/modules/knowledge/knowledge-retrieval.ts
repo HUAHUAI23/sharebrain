@@ -10,6 +10,7 @@ import type {
 import { KNOWLEDGE_EMBEDDING_DIM, type DatabaseClient } from "@sharebrain/db";
 import {
   documentChunks,
+  documentFolders,
   documents,
   knowledgeConcepts,
   knowledgeEdges,
@@ -201,6 +202,7 @@ export async function resolveKnowledgeScope(
         eq(knowledgeEmbeddings.model, `${config.model}@${KNOWLEDGE_EMBEDDING_DIM}`),
         inArray(knowledgeEmbeddings.ownerId, visibleIds),
         isNull(knowledgeEmbeddings.deletedAt),
+        eq(projects.status, "active"),
         isNull(projects.deletedAt),
       ))
       .orderBy(asc(distance))
@@ -331,6 +333,28 @@ export async function retrieveKnowledge(
   const deduplicated = deduplicateCandidates([...fused, ...graph]);
   await calibrateCandidates(db, auth.tenantId, deduplicated);
   const selected = assembleBudget(env, deduplicated);
+  const selectedDocumentIds = [...new Set(selected.flatMap((candidate) => candidate.documentId ? [candidate.documentId] : []))];
+  const folderPathByDocument = new Map<string, string[]>();
+  if (selectedDocumentIds.length) {
+    const [documentRows, folderRows] = await Promise.all([
+      db.select({ id: documents.id, folderId: documents.folderId }).from(documents).where(and(eq(documents.tenantId, auth.tenantId), inArray(documents.id, selectedDocumentIds), isNull(documents.deletedAt))),
+      db.select({ id: documentFolders.id, parentFolderId: documentFolders.parentFolderId, name: documentFolders.name }).from(documentFolders).where(and(eq(documentFolders.tenantId, auth.tenantId), isNull(documentFolders.deletedAt))),
+    ]);
+    const byId = new Map(folderRows.map((folder) => [folder.id, folder]));
+    for (const document of documentRows) {
+      const path: string[] = [];
+      let folderId = document.folderId;
+      const seen = new Set<string>();
+      while (folderId && !seen.has(folderId)) {
+        seen.add(folderId);
+        const folder = byId.get(folderId);
+        if (!folder) break;
+        path.unshift(folder.name);
+        folderId = folder.parentFolderId;
+      }
+      folderPathByDocument.set(document.id, path);
+    }
+  }
   const citations = selected.map((candidate, index): AiCitation => ({
     id: crypto.randomUUID(),
     rank: index + 1,
@@ -342,6 +366,7 @@ export async function retrieveKnowledge(
     chunkIndex: candidate.chunkIndex,
     blockIds: candidate.blockIds,
     headingPath: candidate.headingPath,
+    folderPath: candidate.documentId ? folderPathByDocument.get(candidate.documentId) ?? [] : [],
     title: candidate.title,
     snippet: candidate.content.slice(0, 800),
     tier: candidate.tier,
@@ -353,7 +378,9 @@ export async function retrieveKnowledge(
       const heading = candidate.headingPath.length > 0
         ? ` / ${candidate.headingPath.join(" / ")}`
         : "";
-      return `[${index + 1}] ${candidate.projectName} / ${candidate.title}${heading}\n${candidate.content}`;
+      const folderPath = candidate.documentId ? folderPathByDocument.get(candidate.documentId) ?? [] : [];
+      const directory = folderPath.length ? ` / ${folderPath.join(" / ")}` : "";
+      return `[${index + 1}] ${candidate.projectName}${directory} / ${candidate.title}${heading}\n${candidate.content}`;
     })
     .join("\n\n");
 
@@ -439,6 +466,7 @@ async function recallFts(
         eq(documentChunks.isCurrent, true),
         isNull(documentChunks.deletedAt),
         isNull(documents.deletedAt),
+        eq(projects.status, "active"),
         isNull(projects.deletedAt),
         inArray(documentChunks.projectId, visibleIds),
         tierProjectCondition(documentChunks.projectId, tier),
@@ -467,6 +495,7 @@ async function recallFts(
         eq(searchItems.tenantId, tenantId),
         inArray(searchItems.entityType, ["module_record", "project"]),
         isNull(searchItems.deletedAt),
+        eq(projects.status, "active"),
         isNull(projects.deletedAt),
         inArray(searchItems.projectId, visibleIds),
         tierProjectCondition(searchItems.projectId, tier),
@@ -606,7 +635,8 @@ async function hydrateEmbeddingRows(
       eq(documentChunks.isCurrent, true),
       isNull(documentChunks.deletedAt),
       isNull(documents.deletedAt),
-      isNull(projects.deletedAt),
+      eq(projects.status, "active"),
+        isNull(projects.deletedAt),
     ));
   const itemRows = entityIds.length === 0 ? [] : await db
     .select({
@@ -623,7 +653,8 @@ async function hydrateEmbeddingRows(
       eq(searchItems.tenantId, tenantId),
       inArray(searchItems.entityId, entityIds),
       isNull(searchItems.deletedAt),
-      isNull(projects.deletedAt),
+      eq(projects.status, "active"),
+        isNull(projects.deletedAt),
     ));
   const chunks = new Map(chunkRows.map((row) => [row.id, row]));
   const items = new Map(itemRows.map((row) => [`${row.entityType}:${row.entityId}`, row]));
@@ -765,7 +796,8 @@ async function recallConcepts(
       eq(documentChunks.isCurrent, true),
       isNull(documentChunks.deletedAt),
       isNull(documents.deletedAt),
-      isNull(projects.deletedAt),
+      eq(projects.status, "active"),
+        isNull(projects.deletedAt),
     ))
     .orderBy(asc(documentChunks.chunkIndex));
   const firstChunk = new Map<string, (typeof chunks)[number]>();
@@ -937,7 +969,8 @@ async function expandGraph(
       eq(documentChunks.isCurrent, true),
       isNull(documentChunks.deletedAt),
       isNull(documents.deletedAt),
-      isNull(projects.deletedAt),
+      eq(projects.status, "active"),
+        isNull(projects.deletedAt),
     ))
     .orderBy(asc(documentChunks.chunkIndex));
   const firstChunk = new Map<string, (typeof chunks)[number]>();

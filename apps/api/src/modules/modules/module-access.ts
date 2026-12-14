@@ -1,9 +1,12 @@
 // 封装项目模块领域共享的权限与归属检查，保持各 service 的查询边界一致。
 import type { AuthContext } from "@sharebrain/contracts";
-import { moduleTemplates, projectModules, projects } from "@sharebrain/db/schema";
+import { moduleTemplates, projectModules } from "@sharebrain/db/schema";
 import { and, eq, isNull } from "drizzle-orm";
 
 import { ApiError } from "../../app/api-error";
+import { ensureProjectForRead, ensureProjectIsActive } from "../projects/project-access";
+
+export { ensureProjectForRead, ensureProjectIsActive };
 
 import type { DatabaseClient } from "@sharebrain/db";
 
@@ -20,21 +23,7 @@ export function assertModuleEditor(auth: AuthContext) {
 }
 
 export async function ensureProject(db: DatabaseClient, auth: AuthContext, projectId: string) {
-  const [project] = await db
-    .select()
-    .from(projects)
-    .where(
-      and(
-        eq(projects.id, projectId),
-        eq(projects.tenantId, auth.tenantId),
-        isNull(projects.deletedAt),
-      ),
-    )
-    .limit(1);
-  if (!project) {
-    throw new ApiError("PROJECT_NOT_FOUND", "项目不存在。", 404);
-  }
-  return project;
+  return ensureProjectForRead(db, auth, projectId);
 }
 
 export async function ensureProjectModule(db: DatabaseClient, auth: AuthContext, moduleId: string) {

@@ -12,3 +12,4 @@ export * from "./module-template-service";
 export * from "./module-template-seeds";
 export * from "./schema";
 export * from "./schema-tables";
+export * from "./document-links";

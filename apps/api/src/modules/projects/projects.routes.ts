@@ -13,7 +13,7 @@ export function createProjectsRoutes() {
 
   app.get("/api/projects", async (context) => {
     const service = new ProjectsService(context.var.db, context.var.env);
-    return context.json({ items: await service.list(context.var.auth) });
+    return context.json({ items: await service.list(context.var.auth, context.req.query("status") ?? "active") });
   });
 
   app.post("/api/projects", async (context) => {
@@ -34,6 +34,16 @@ export function createProjectsRoutes() {
   app.delete("/api/projects/:projectId", async (context) => {
     const service = new ProjectsService(context.var.db, context.var.env);
     return context.json(await service.softDelete(context.var.auth, context.req.param("projectId")));
+  });
+
+  app.post("/api/projects/:projectId/archive", async (context) => {
+    const service = new ProjectsService(context.var.db, context.var.env);
+    return context.json(await service.archive(context.var.auth, context.req.param("projectId"), await context.req.json().catch(() => ({}))));
+  });
+
+  app.delete("/api/projects/:projectId/permanent", async (context) => {
+    const service = new ProjectsService(context.var.db, context.var.env);
+    return context.json(await service.purge(context.var.auth, context.req.param("projectId"), await context.req.json()));
   });
 
   app.post("/api/projects/:projectId/restore", async (context) => {

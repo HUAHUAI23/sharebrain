@@ -11,7 +11,7 @@ const documentId = "00000000-0000-4000-9000-000000000001";
 const tenantId = "00000000-0000-4000-9000-000000000002";
 
 function context(userId: string): CollabContext {
-  return { userId, tenantId, documentId, role: "editor" };
+  return { userId, tenantId, documentId, role: "editor", readOnly: false };
 }
 
 function replaceValue(document: Y.Doc, value: unknown[]) {

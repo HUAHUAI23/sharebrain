@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 
 import type { ServerEnv } from "@sharebrain/config";
 import type { DatabaseClient } from "@sharebrain/db";
-import { authSessions, documents, tenantMemberships } from "@sharebrain/db/schema";
+import { authSessions, documents, projects, tenantMemberships } from "@sharebrain/db/schema";
 import { and, eq, gt, isNull } from "drizzle-orm";
 
 export type CollabRole = "viewer" | "editor" | "admin" | "auditor";
@@ -12,6 +12,7 @@ export type CollabContext = {
   tenantId: string;
   role: CollabRole;
   documentId: string;
+  readOnly: boolean;
 };
 
 const DOCUMENT_ROOM_PREFIX = "document:";
@@ -114,14 +115,15 @@ export async function resolveCollabContext(
   }
 
   const [document] = await db
-    .select({ id: documents.id, tenantId: documents.tenantId })
+    .select({ id: documents.id, tenantId: documents.tenantId, projectId: documents.projectId, projectStatus: projects.status, projectDeletedAt: projects.deletedAt })
     .from(documents)
+    .innerJoin(projects, eq(documents.projectId, projects.id))
     .where(and(eq(documents.id, documentId), isNull(documents.deletedAt)))
     .limit(1);
 
-  if (!document || document.tenantId !== user.tenantId) {
+  if (!document || document.tenantId !== user.tenantId || document.projectDeletedAt) {
     throw new Error("没有该文档的协作权限。");
   }
 
-  return { ...user, documentId };
+  return { ...user, documentId, readOnly: document.projectStatus !== "active" };
 }

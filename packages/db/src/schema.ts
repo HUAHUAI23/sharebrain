@@ -176,6 +176,7 @@ export const projects = pgTable(
       .references(() => tenants.id),
     name: text("name").notNull(),
     status: text("status").notNull().default("active"),
+    deletedFromStatus: text("deleted_from_status"),
     ownerId: uuid("owner_id")
       .notNull()
       .references(() => users.id),
@@ -187,6 +188,8 @@ export const projects = pgTable(
     index("idx_projects_tenant").on(table.tenantId),
     index("idx_projects_owner").on(table.ownerId),
     index("idx_projects_status").on(table.status),
+    check("chk_projects_status", sql`${table.status} in ('active', 'archived')`),
+    check("chk_projects_deleted_from_status", sql`${table.deletedFromStatus} is null or ${table.deletedFromStatus} in ('active', 'archived')`),
   ],
 );
 
@@ -202,7 +205,7 @@ export const projectRecents = pgTable(
       .references(() => users.id),
     projectId: uuid("project_id")
       .notNull()
-      .references(() => projects.id),
+      .references(() => projects.id, { onDelete: "cascade" }),
     lastViewedAt: timestamp("last_viewed_at", { withTimezone: true }).notNull().defaultNow(),
     ...ownedColumns,
   },
@@ -318,7 +321,7 @@ export const projectModules = pgTable(
       .references(() => tenants.id),
     projectId: uuid("project_id")
       .notNull()
-      .references(() => projects.id),
+      .references(() => projects.id, { onDelete: "cascade" }),
     sourceTemplateId: uuid("source_template_id").references(() => moduleTemplates.id),
     key: text("key").notNull(),
     name: text("name").notNull(),
@@ -345,7 +348,7 @@ export const projectModuleFields = pgTable(
       .references(() => tenants.id),
     moduleId: uuid("module_id")
       .notNull()
-      .references(() => projectModules.id),
+      .references(() => projectModules.id, { onDelete: "cascade" }),
     key: text("key").notNull(),
     label: text("label").notNull(),
     type: text("type").notNull(),
@@ -372,10 +375,10 @@ export const moduleRecords = pgTable(
       .references(() => tenants.id),
     projectId: uuid("project_id")
       .notNull()
-      .references(() => projects.id),
+      .references(() => projects.id, { onDelete: "cascade" }),
     moduleId: uuid("module_id")
       .notNull()
-      .references(() => projectModules.id),
+      .references(() => projectModules.id, { onDelete: "cascade" }),
     title: text("title").notNull(),
     occurredAt: timestamp("occurred_at", { withTimezone: true }).notNull().defaultNow(),
     values: jsonb("values").$type<Record<string, unknown>>().notNull().default(jsonbObjectDefault),
@@ -400,12 +403,12 @@ export const documents = pgTable(
       .references(() => tenants.id),
     projectId: uuid("project_id")
       .notNull()
-      .references(() => projects.id),
+      .references(() => projects.id, { onDelete: "cascade" }),
     moduleId: uuid("module_id")
       .notNull()
-      .references(() => projectModules.id),
-    moduleRecordId: uuid("module_record_id").references(() => moduleRecords.id),
-    parentId: uuid("parent_id"),
+      .references(() => projectModules.id, { onDelete: "cascade" }),
+    moduleRecordId: uuid("module_record_id").references(() => moduleRecords.id, { onDelete: "cascade" }),
+    folderId: uuid("folder_id"),
     title: text("title").notNull(),
     status: text("status").notNull().default("active"),
     visibility: text("visibility").notNull().default("tenant"),
@@ -418,7 +421,29 @@ export const documents = pgTable(
     index("idx_documents_project").on(table.projectId),
     index("idx_documents_module").on(table.moduleId),
     index("idx_documents_record").on(table.moduleRecordId),
-    index("idx_documents_parent").on(table.parentId),
+    index("idx_documents_folder").on(table.tenantId, table.projectId, table.moduleId, table.folderId),
+  ],
+);
+
+export const documentFolders = pgTable(
+  "document_folders",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: uuid("tenant_id").notNull().references(() => tenants.id),
+    projectId: uuid("project_id").notNull().references(() => projects.id, { onDelete: "cascade" }),
+    moduleId: uuid("module_id").notNull().references(() => projectModules.id, { onDelete: "cascade" }),
+    parentFolderId: uuid("parent_folder_id"),
+    name: text("name").notNull(),
+    sortKey: text("sort_key").notNull(),
+    createdBy: uuid("created_by").notNull().references(() => users.id),
+    updatedBy: uuid("updated_by").notNull().references(() => users.id),
+    ...timestamps,
+  },
+  (table) => [
+    index("idx_document_folders_scope").on(table.tenantId, table.projectId, table.moduleId),
+    index("idx_document_folders_parent").on(table.tenantId, table.parentFolderId),
+    uniqueIndex("idx_document_folders_sibling_name").on(table.projectId, table.moduleId,
+      sql`coalesce(${table.parentFolderId}, '00000000-0000-0000-0000-000000000000'::uuid)`, sql`lower(${table.name})`).where(sql`${table.deletedAt} is null`),
   ],
 );
 
@@ -428,7 +453,7 @@ export const documentCrdtSnapshots = pgTable("document_crdt_snapshots", {
     .references(() => tenants.id),
   documentId: uuid("document_id")
     .primaryKey()
-    .references(() => documents.id),
+    .references(() => documents.id, { onDelete: "cascade" }),
   ydocSnapshot: bytea("ydoc_snapshot").notNull(),
   stateVector: bytea("state_vector"),
   updatedBy: uuid("updated_by")
@@ -473,7 +498,7 @@ export const documentVersions = pgTable(
       .references(() => tenants.id),
     documentId: uuid("document_id")
       .notNull()
-      .references(() => documents.id),
+      .references(() => documents.id, { onDelete: "cascade" }),
     versionNo: integer("version_no").notNull(),
     kind: text("kind").notNull().default("auto"),
     sealedAt: timestamp("sealed_at", { withTimezone: true }),
@@ -518,7 +543,7 @@ export const documentVersionOperations = pgTable(
       .references(() => tenants.id),
     documentId: uuid("document_id")
       .notNull()
-      .references(() => documents.id),
+      .references(() => documents.id, { onDelete: "cascade" }),
     requestId: uuid("request_id").notNull(),
     sourceKind: text("source_kind").notNull().default("version"),
     sourceRevisionId: uuid("source_revision_id").references(() => documentRevisions.id, {
@@ -671,7 +696,7 @@ export const documentReviewStates = pgTable(
       .references(() => tenants.id),
     documentId: uuid("document_id")
       .primaryKey()
-      .references(() => documents.id),
+      .references(() => documents.id, { onDelete: "cascade" }),
     discussions: jsonb("discussions").$type<unknown[]>().notNull().default(sql`'[]'::jsonb`),
     updatedBy: uuid("updated_by")
       .notNull()
@@ -690,7 +715,7 @@ export const documentDiscussionReadStates = pgTable(
       .references(() => tenants.id),
     documentId: uuid("document_id")
       .notNull()
-      .references(() => documents.id),
+      .references(() => documents.id, { onDelete: "cascade" }),
     userId: uuid("user_id")
       .notNull()
       .references(() => users.id),

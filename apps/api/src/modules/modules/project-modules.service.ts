@@ -1,22 +1,19 @@
 // 管理项目内模块和项目字段定义，不处理空间模板或记录索引。
 import {
   createModuleRequestSchema,
+  reorderRequestSchema,
   updateModuleRequestSchema,
   upsertModuleFieldRequestSchema,
   type AuthContext,
 } from "@sharebrain/contracts";
-import {
-  moduleTemplates,
-  projectModuleFields,
-  projectModules,
-} from "@sharebrain/db/schema";
-import { and, asc, eq, inArray, isNull } from "drizzle-orm";
+import { moduleTemplates, projectModuleFields, projectModules } from "@sharebrain/db/schema";
+import { and, asc, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 
 import { ApiError } from "../../app/api-error";
 import { parseJson } from "../../app/validation";
 import { validateFieldDefinitionInput } from "../shared/dynamic-fields";
 import { serializeField, serializeModule } from "../shared/serializers";
-import { appendSortKey } from "../shared/sort-key";
+import { appendSortKey, nextSortKey } from "../shared/sort-key";
 import { ensureActiveMemberValues } from "./member-values";
 import {
   assertModuleEditor,
@@ -25,11 +22,45 @@ import {
   ensureProjectModule,
   isProjectModuleFixed,
 } from "./module-access";
+import { ensureProjectIsActive } from "../projects/project-access";
 
 import type { DatabaseClient } from "@sharebrain/db";
 
 export class ProjectModulesService {
   constructor(private readonly db: DatabaseClient) {}
+
+  async disabled(auth: AuthContext, projectId: string) {
+    await ensureProject(this.db, auth, projectId);
+    return this.db
+      .select({ id: projectModules.id, name: projectModules.name })
+      .from(projectModules)
+      .where(
+        and(
+          eq(projectModules.tenantId, auth.tenantId),
+          eq(projectModules.projectId, projectId),
+          isNotNull(projectModules.deletedAt),
+        ),
+      );
+  }
+
+  async enable(auth: AuthContext, projectId: string, moduleId: string) {
+    assertModuleEditor(auth);
+    await ensureProjectIsActive(this.db, auth, projectId);
+    const [row] = await this.db
+      .update(projectModules)
+      .set({ deletedAt: null, updatedBy: auth.userId, updatedAt: new Date(), sortKey: appendSortKey() })
+      .where(
+        and(
+          eq(projectModules.tenantId, auth.tenantId),
+          eq(projectModules.projectId, projectId),
+          eq(projectModules.id, moduleId),
+          isNotNull(projectModules.deletedAt),
+        ),
+      )
+      .returning({ id: projectModules.id });
+    if (!row) throw new ApiError("MODULE_NOT_FOUND", "模块不存在。", 404);
+    return row;
+  }
 
   async list(auth: AuthContext, projectId: string) {
     await ensureProject(this.db, auth, projectId);
@@ -79,10 +110,41 @@ export class ProjectModulesService {
     );
   }
 
+  async reorder(auth: AuthContext, projectId: string, moduleId: string | null, input: unknown) {
+    assertModuleEditor(auth);
+    await ensureProjectIsActive(this.db, auth, projectId);
+    const { ids } = parseJson(reorderRequestSchema, input);
+    if (moduleId) assertModuleInProject(await ensureProjectModule(this.db, auth, moduleId), projectId);
+    return this.db.transaction(async (tx) => {
+      const table = moduleId ? projectModuleFields : projectModules;
+      const scope = and(
+        eq(table.tenantId, auth.tenantId),
+        isNull(table.deletedAt),
+        moduleId ? eq(projectModuleFields.moduleId, moduleId) : eq(projectModules.projectId, projectId),
+      );
+      const rows = await tx.select({ id: table.id }).from(table).where(scope).for("update");
+      const requested = new Set(ids);
+      if (
+        requested.size !== ids.length ||
+        rows.length !== ids.length ||
+        rows.some((row) => !requested.has(row.id))
+      ) {
+        throw new ApiError("ORDER_CHANGED", "列表已变化，请刷新后重试。", 409);
+      }
+      for (const [i, id] of ids.entries())
+        await tx
+          .update(table)
+          .set({ sortKey: nextSortKey(i), updatedBy: auth.userId, updatedAt: new Date() })
+          .where(and(scope, eq(table.id, id)));
+      return { ids };
+    });
+  }
+
   async create(auth: AuthContext, projectId: string, input: unknown) {
     assertModuleEditor(auth);
-    await ensureProject(this.db, auth, projectId);
-    const payload = parseJson(createModuleRequestSchema, input);
+    await ensureProjectIsActive(this.db, auth, projectId);
+    const request = parseJson(createModuleRequestSchema, input);
+    const payload = { ...request, key: request.key ?? `module-${crypto.randomUUID()}` };
     const existingByKey = await this.findByKey(auth, projectId, payload.key);
     if (existingByKey && !existingByKey.deletedAt) {
       throw new ApiError("MODULE_KEY_EXISTS", "模块 key 已存在。", 409);
@@ -131,11 +193,12 @@ export class ProjectModulesService {
 
   async update(auth: AuthContext, projectId: string, moduleId: string, input: unknown) {
     assertModuleEditor(auth);
+    await ensureProjectIsActive(this.db, auth, projectId);
     const payload = parseJson(updateModuleRequestSchema, input);
     const existing = await ensureProjectModule(this.db, auth, moduleId);
     assertModuleInProject(existing, projectId);
     if ((await isProjectModuleFixed(this.db, auth, existing)) && payload.key) {
-      throw new ApiError("MODULE_LOCKED", "固定模块不能修改 key。", 422);
+      throw new ApiError("MODULE_LOCKED", "固定模块不能修改内部 key 或类型。", 422);
     }
     if (payload.key && payload.key !== existing.key) {
       const existingByKey = await this.findByKey(auth, projectId, payload.key);
@@ -163,6 +226,7 @@ export class ProjectModulesService {
 
   async remove(auth: AuthContext, projectId: string, moduleId: string) {
     assertModuleEditor(auth);
+    await ensureProjectIsActive(this.db, auth, projectId);
     const existing = await ensureProjectModule(this.db, auth, moduleId);
     assertModuleInProject(existing, projectId);
     if (await isProjectModuleFixed(this.db, auth, existing)) {
@@ -185,13 +249,9 @@ export class ProjectModulesService {
     return serializeModule(module, []);
   }
 
-  async upsertField(
-    auth: AuthContext,
-    projectId: string,
-    moduleId: string,
-    input: unknown,
-  ) {
+  async upsertField(auth: AuthContext, projectId: string, moduleId: string, input: unknown) {
     assertModuleEditor(auth);
+    await ensureProjectIsActive(this.db, auth, projectId);
     const payload = parseJson(upsertModuleFieldRequestSchema, input);
     const module = await ensureProjectModule(this.db, auth, moduleId);
     assertModuleInProject(module, projectId);
@@ -200,12 +260,9 @@ export class ProjectModulesService {
     }
 
     const normalized = validateFieldDefinitionInput(payload);
-    await ensureActiveMemberValues(
-      this.db,
-      auth,
-      [{ id: "default", type: payload.type }],
-      { default: normalized.defaultValue },
-    );
+    await ensureActiveMemberValues(this.db, auth, [{ id: "default", type: payload.type }], {
+      default: normalized.defaultValue,
+    });
     const fieldValues = {
       key: payload.key,
       label: payload.label,

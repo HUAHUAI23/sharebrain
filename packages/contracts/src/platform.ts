@@ -33,6 +33,9 @@ export type FieldDefaultKind = z.infer<typeof fieldDefaultKindSchema>;
 export const documentStatusSchema = z.enum(["active", "archived", "deleted"]);
 export type DocumentStatus = z.infer<typeof documentStatusSchema>;
 
+export const projectStatusSchema = z.enum(["active", "archived"]);
+export type ProjectStatus = z.infer<typeof projectStatusSchema>;
+
 export const documentVisibilitySchema = z.enum(["private", "tenant"]);
 export type DocumentVisibility = z.infer<typeof documentVisibilitySchema>;
 
@@ -129,14 +132,27 @@ export type PasswordRegisterRequest = z.infer<typeof passwordRegisterRequestSche
 export const authResponseSchema = meResponseSchema;
 export type AuthResponse = z.infer<typeof authResponseSchema>;
 
+export const projectCapabilitiesSchema = z.object({
+  canRename: z.boolean(),
+  canArchive: z.boolean(),
+  canRestore: z.boolean(),
+  canDelete: z.boolean(),
+  canPurge: z.boolean(),
+  canEditContent: z.boolean(),
+  canManageModules: z.boolean(),
+});
+export type ProjectCapabilities = z.infer<typeof projectCapabilitiesSchema>;
+
 export const projectSchema = z.object({
   id: uuidSchema,
   tenantId: uuidSchema,
   name: z.string(),
   description: z.string().nullable(),
-  status: z.string(),
+  status: projectStatusSchema,
   tags: z.array(z.string()),
   ownerId: uuidSchema,
+  deletedAt: isoDateTimeSchema.nullable().optional(),
+  capabilities: projectCapabilitiesSchema.optional(),
   updatedAt: isoDateTimeSchema,
 });
 export type Project = z.infer<typeof projectSchema>;
@@ -150,10 +166,16 @@ export type CreateProjectRequest = z.infer<typeof createProjectRequestSchema>;
 export const updateProjectRequestSchema = z.object({
   name: z.string().trim().min(1).max(120).optional(),
   description: z.string().trim().max(2000).nullable().optional(),
-  status: z.string().trim().min(1).max(40).optional(),
   tags: z.array(z.string().trim().min(1).max(40)).max(20).optional(),
 });
 export type UpdateProjectRequest = z.infer<typeof updateProjectRequestSchema>;
+
+export const projectListFilterSchema = z.enum(["active", "archived", "trash"]);
+export type ProjectListFilter = z.infer<typeof projectListFilterSchema>;
+export const projectLifecycleStatusSchema = projectListFilterSchema;
+export const archiveProjectRequestSchema = z.object({}).strict();
+export const restoreProjectRequestSchema = z.object({}).strict();
+export const purgeProjectRequestSchema = z.object({ confirmName: z.string().trim().min(1).max(120) }).strict();
 
 export const projectRecentSchema = projectSchema.extend({
   lastViewedAt: isoDateTimeSchema,
@@ -233,7 +255,7 @@ export const projectModuleSchema = z.object({
 export type ProjectModule = z.infer<typeof projectModuleSchema>;
 
 export const createModuleRequestSchema = z.object({
-  key: z.string().trim().min(1).max(80),
+  key: z.string().trim().min(1).max(80).optional(),
   name: z.string().trim().min(1).max(120),
   kind: moduleKindSchema,
   description: z.string().trim().max(500).optional(),
@@ -304,7 +326,8 @@ export const documentSummarySchema = z.object({
   projectId: uuidSchema,
   moduleId: uuidSchema,
   moduleRecordId: uuidSchema.nullable(),
-  parentId: uuidSchema.nullable(),
+  folderId: uuidSchema.nullable(),
+  breadcrumb: z.array(z.string()).default([]),
   title: z.string(),
   status: documentStatusSchema,
   visibility: documentVisibilitySchema,
@@ -415,10 +438,61 @@ export type MarkDocumentDiscussionsReadResponse = z.infer<typeof markDocumentDis
 export const createDocumentRequestSchema = z.object({
   moduleId: uuidSchema,
   moduleRecordId: uuidSchema.nullable().optional(),
-  parentId: uuidSchema.nullable().optional(),
+  folderId: uuidSchema.nullable().optional(),
   title: z.string().trim().min(1).max(200),
 });
 export type CreateDocumentRequest = z.infer<typeof createDocumentRequestSchema>;
+
+export const moveDocumentRequestSchema = z.object({ folderId: uuidSchema.nullable() }).strict();
+export type MoveDocumentRequest = z.infer<typeof moveDocumentRequestSchema>;
+
+export const documentFolderSchema = z.object({
+  id: uuidSchema,
+  projectId: uuidSchema,
+  moduleId: uuidSchema,
+  parentFolderId: uuidSchema.nullable(),
+  name: z.string(),
+  sortKey: z.string(),
+  childCount: z.number().int().nonnegative(),
+  documentCount: z.number().int().nonnegative(),
+  updatedAt: isoDateTimeSchema,
+});
+export type DocumentFolder = z.infer<typeof documentFolderSchema>;
+
+export const createDocumentFolderRequestSchema = z.object({
+  moduleId: uuidSchema,
+  parentFolderId: uuidSchema.nullable().optional(),
+  name: z.string().trim().min(1).max(120),
+}).strict();
+export type CreateDocumentFolderRequest = z.infer<typeof createDocumentFolderRequestSchema>;
+
+export const updateDocumentFolderRequestSchema = z.object({ name: z.string().trim().min(1).max(120) }).strict();
+export type UpdateDocumentFolderRequest = z.infer<typeof updateDocumentFolderRequestSchema>;
+
+export const moveDocumentFolderRequestSchema = z.object({ parentFolderId: uuidSchema.nullable() }).strict();
+export type MoveDocumentFolderRequest = z.infer<typeof moveDocumentFolderRequestSchema>;
+
+export const documentRelationSchema = z.object({
+  id: uuidSchema,
+  sourceDocumentId: uuidSchema,
+  targetDocumentId: uuidSchema,
+  relation: z.enum(["links", "similar_to"]),
+  origin: z.enum(["user", "parser", "embedding"]),
+  weight: z.number().min(0).max(1),
+  evidence: z.record(z.string(), z.unknown()),
+  direction: z.enum(["outgoing", "incoming", "both"]),
+  targetProjectName: z.string().optional(),
+  targetTitle: z.string(),
+  targetProjectId: uuidSchema,
+});
+export type DocumentRelation = z.infer<typeof documentRelationSchema>;
+
+export const createDocumentRelationRequestSchema = z.object({
+  targetDocumentId: uuidSchema,
+  relation: z.literal("links"),
+  evidence: z.record(z.string(), z.unknown()).default({}),
+}).strict();
+export type CreateDocumentRelationRequest = z.infer<typeof createDocumentRelationRequestSchema>;
 
 export const updateDocumentRequestSchema = z.object({
   title: z.string().trim().min(1).max(200).optional(),

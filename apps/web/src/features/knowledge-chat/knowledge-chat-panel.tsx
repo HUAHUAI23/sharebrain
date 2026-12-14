@@ -1224,7 +1224,7 @@ function CitationCard({ citation }: { citation: AiCitation }) {
           </span>
           <p className="mt-1 truncate text-xs font-semibold">{citation.title}</p>
           <p className="truncate text-[10px] text-muted-foreground">
-            {[citation.projectName, ...citation.headingPath].filter(Boolean).join(" / ")}
+            {[citation.projectName, ...(citation.folderPath ?? []), ...citation.headingPath].filter(Boolean).join(" / ")}
           </p>
         </div>
         <Button

@@ -49,7 +49,7 @@ export function createCollabServer(
     }: onAuthenticatePayload<CollabContext>) {
       const context = await resolveCollabContext(db, configuration, { documentName, requestHeaders });
 
-      if (context.role === "viewer" || context.role === "auditor") {
+      if (context.readOnly || context.role === "viewer" || context.role === "auditor") {
         connectionConfig.readOnly = true;
       }
 

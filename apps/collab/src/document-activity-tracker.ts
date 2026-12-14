@@ -77,7 +77,7 @@ function sameState(left: Y.Doc, right: Y.Doc) {
 function isCollabContext(value: unknown): value is CollabContext {
   if (!value || typeof value !== "object") return false;
   const context = value as Partial<CollabContext>;
-  return Boolean(context.userId && context.tenantId && context.documentId && context.role);
+  return Boolean(context.userId && context.tenantId && context.documentId && context.role && typeof context.readOnly === "boolean");
 }
 
 export class DocumentActivityTracker {

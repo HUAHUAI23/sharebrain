@@ -17,10 +17,10 @@ import {
   documentDiscussionReadStates,
   documentReviewStates,
   documentVersions,
+  documentFolders,
   documents,
   moduleRecords,
   projectModules,
-  projects,
 } from "@sharebrain/db/schema";
 import { and, asc, desc, eq, isNull, sql } from "drizzle-orm";
 
@@ -34,6 +34,7 @@ import {
   serializeDocumentSummary,
 } from "../shared/serializers";
 import { appendSortKey } from "../shared/sort-key";
+import { assertProjectEditor, ensureProjectForRead, ensureProjectIsActive } from "../projects/project-access";
 
 import type { DatabaseClient } from "@sharebrain/db";
 import type { ServerEnv } from "@sharebrain/config";
@@ -55,14 +56,15 @@ export class DocumentsService {
     this.indexer = new IndexerService(db, env.KNOWLEDGE_INDEX_ENABLED);
   }
 
-  async listByProject(auth: AuthContext, projectId: string, moduleId?: string | null, moduleRecordId?: string | null) {
-    await this.ensureProject(auth, projectId);
+  async listByProject(auth: AuthContext, projectId: string, moduleId?: string | null, moduleRecordId?: string | null, folderId?: string | null) {
+    await ensureProjectForRead(this.db, auth, projectId);
     if (moduleId) {
       await this.ensureModuleInProject(auth, projectId, moduleId);
     }
     if (moduleRecordId) {
       await this.ensureRecordInContainer(auth, projectId, moduleId ?? null, moduleRecordId);
     }
+    if (folderId) await this.ensureFolder(auth, projectId, moduleId, folderId);
 
     const conditions = [eq(documents.tenantId, auth.tenantId), eq(documents.projectId, projectId), isNull(documents.deletedAt)];
     if (moduleId) {
@@ -71,6 +73,7 @@ export class DocumentsService {
     if (moduleRecordId) {
       conditions.push(eq(documents.moduleRecordId, moduleRecordId));
     }
+    conditions.push(folderId ? eq(documents.folderId, folderId) : isNull(documents.folderId));
 
     const rows = await this.db
       .select()
@@ -78,19 +81,19 @@ export class DocumentsService {
       .where(and(...conditions))
       .orderBy(asc(documents.sortKey));
 
-    return rows.map(serializeDocumentSummary);
+    const breadcrumb = await this.getBreadcrumb(auth, folderId ?? null);
+    return rows.map(row => serializeDocumentSummary(row, breadcrumb));
   }
 
   async create(auth: AuthContext, projectId: string, input: unknown) {
-    await this.ensureProject(auth, projectId);
+    assertProjectEditor(auth);
+    await ensureProjectIsActive(this.db, auth, projectId);
     const payload = parseJson(createDocumentRequestSchema, input);
     await this.ensureModuleInProject(auth, projectId, payload.moduleId);
     if (payload.moduleRecordId) {
       await this.ensureRecordInContainer(auth, projectId, payload.moduleId, payload.moduleRecordId);
     }
-    if (payload.parentId) {
-      await this.ensureParentDocument(auth, projectId, payload.parentId);
-    }
+    if (payload.folderId) await this.ensureFolder(auth, projectId, payload.moduleId, payload.folderId);
 
     const now = new Date();
     const document = await this.db.transaction(async (tx) => {
@@ -101,7 +104,7 @@ export class DocumentsService {
           projectId,
           moduleId: payload.moduleId,
           moduleRecordId: payload.moduleRecordId ?? null,
-          parentId: payload.parentId ?? null,
+          folderId: payload.folderId ?? null,
           title: payload.title,
           status: "active",
           visibility: "tenant",
@@ -141,7 +144,7 @@ export class DocumentsService {
     }
 
     await this.indexer.indexDocument(auth, document.id, emptyPlateJson, "");
-    return serializeDocumentSummary(document);
+    return serializeDocumentSummary(document, await this.getBreadcrumb(auth, document.folderId));
   }
 
   async get(auth: AuthContext, documentId: string) {
@@ -300,8 +303,9 @@ export class DocumentsService {
   }
 
   async update(auth: AuthContext, documentId: string, input: unknown) {
+    assertProjectEditor(auth);
     const payload = parseJson(updateDocumentRequestSchema, input);
-    const existing = await this.ensureDocument(auth, documentId);
+    const existing = await this.ensureDocument(auth, documentId, true);
     const now = new Date();
     const document = await this.db.transaction(async (tx) => {
       const [updatedDocument] = await tx
@@ -355,17 +359,23 @@ export class DocumentsService {
         });
       }
 
+      if(payload.plateJson=== undefined && payload.title!==undefined && payload.title!==existing.title){
+        await this.indexer.refreshDocumentTitle(tx,auth,updatedDocument);
+      }
       return updatedDocument;
     });
 
     if (payload.plateJson !== undefined) {
       await this.indexer.indexDocument(auth, document.id, payload.plateJson, payload.plainText);
+
     }
 
     return this.get(auth, document.id);
   }
 
   async softDelete(auth: AuthContext, documentId: string) {
+    assertProjectEditor(auth);
+    await this.ensureDocument(auth, documentId, true);
     const document = await this.db.transaction(async (tx) => {
       const [deletedDocument] = await tx
         .update(documents)
@@ -397,6 +407,10 @@ export class DocumentsService {
   }
 
   async restore(auth: AuthContext, documentId: string) {
+    assertProjectEditor(auth);
+    const [existing] = await this.db.select().from(documents).where(and(eq(documents.id, documentId), eq(documents.tenantId, auth.tenantId))).limit(1);
+    if (!existing) throw new ApiError("DOCUMENT_NOT_FOUND", "文档不存在。", 404);
+    await ensureProjectIsActive(this.db, auth, existing.projectId);
     const document = await this.db.transaction(async (tx) => {
       const [restoredDocument] = await tx
         .update(documents)
@@ -455,20 +469,7 @@ export class DocumentsService {
       await this.indexer.enqueueDocument(auth, document.id);
     }
 
-    return serializeDocumentSummary(document);
-  }
-
-  private async ensureProject(auth: AuthContext, projectId: string) {
-    const [project] = await this.db
-      .select()
-      .from(projects)
-      .where(and(eq(projects.id, projectId), eq(projects.tenantId, auth.tenantId), isNull(projects.deletedAt)))
-      .limit(1);
-
-    if (!project) {
-      throw new ApiError("PROJECT_NOT_FOUND", "项目不存在。", 404);
-    }
-    return project;
+    return serializeDocumentSummary(document, await this.getBreadcrumb(auth, document.folderId));
   }
 
   private async ensureModuleInProject(auth: AuthContext, projectId: string, moduleId: string) {
@@ -519,27 +520,27 @@ export class DocumentsService {
     return record;
   }
 
-  private async ensureParentDocument(auth: AuthContext, projectId: string, parentId: string) {
-    const [parent] = await this.db
-      .select()
-      .from(documents)
-      .where(
-        and(
-          eq(documents.id, parentId),
-          eq(documents.projectId, projectId),
-          eq(documents.tenantId, auth.tenantId),
-          isNull(documents.deletedAt),
-        ),
-      )
-      .limit(1);
-
-    if (!parent) {
-      throw new ApiError("PARENT_DOCUMENT_NOT_FOUND", "父文档不存在。", 404);
-    }
-    return parent;
+  private async ensureFolder(auth: AuthContext, projectId: string, moduleId: string | null | undefined, folderId: string) {
+    const [folder] = await this.db.select().from(documentFolders).where(and(eq(documentFolders.id, folderId), eq(documentFolders.tenantId, auth.tenantId), eq(documentFolders.projectId, projectId), ...(moduleId ? [eq(documentFolders.moduleId, moduleId)] : []), isNull(documentFolders.deletedAt))).limit(1);
+    if (!folder) throw new ApiError("FOLDER_NOT_FOUND", "目录不存在。", 404);
+    return folder;
   }
 
-  private async ensureDocument(auth: AuthContext, documentId: string) {
+  private async getBreadcrumb(auth: AuthContext, folderId: string | null) {
+    const names: string[] = [];
+    const seen = new Set<string>();
+    let currentId = folderId;
+    while (currentId && !seen.has(currentId)) {
+      seen.add(currentId);
+      const [folder] = await this.db.select({ id: documentFolders.id, name: documentFolders.name, parentFolderId: documentFolders.parentFolderId }).from(documentFolders).where(and(eq(documentFolders.id, currentId), eq(documentFolders.tenantId, auth.tenantId), isNull(documentFolders.deletedAt))).limit(1);
+      if (!folder) break;
+      names.unshift(folder.name);
+      currentId = folder.parentFolderId;
+    }
+    return names;
+  }
+
+  private async ensureDocument(auth: AuthContext, documentId: string, write = false) {
     const [document] = await this.db
       .select()
       .from(documents)
@@ -549,6 +550,8 @@ export class DocumentsService {
     if (!document) {
       throw new ApiError("DOCUMENT_NOT_FOUND", "文档不存在。", 404);
     }
+    if (write) await ensureProjectIsActive(this.db, auth, document.projectId);
+    else await ensureProjectForRead(this.db, auth, document.projectId);
     return document;
   }
 }

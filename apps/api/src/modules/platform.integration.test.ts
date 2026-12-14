@@ -7,6 +7,7 @@ import { createTestApp } from "../test/test-app";
 import { MediaService } from "./media/media.service";
 
 import {
+  knowledgeSourceScores,knowledgeEdges,
   authAccounts,
   authSessions,
   auditLogs,
@@ -1512,6 +1513,91 @@ describe("platform API", () => {
       .catch((caught: unknown) => caught);
     expect(error).toMatchObject({ code: "AVATAR_IMAGE_INVALID", status: 422 });
     expect(putCalled).toBe(false);
+  });
+
+  test("enforces project lifecycle boundaries and keeps folders separate from documents", async () => {
+    const project = asRecord((await request("/api/projects", { method: "POST", body: JSON.stringify({ name: `Lifecycle ${Date.now()}` }) })).body);
+    const projectId = String(project.id);
+    const modules = itemsOf((await request(`/api/projects/${projectId}/modules`)).body);
+    const moduleId = String(modules.find((item) => item.kind === "collection")?.id);
+    const folder = asRecord((await request(`/api/projects/${projectId}/folders`, { method: "POST", body: JSON.stringify({ moduleId, name: "Deployment" }) })).body);
+    const document = asRecord((await request(`/api/projects/${projectId}/documents`, { method: "POST", body: JSON.stringify({ moduleId, folderId: folder.id, title: "Health checks" }) })).body);
+    const nestedFolder = asRecord((await request(`/api/projects/${projectId}/folders`, { method: "POST", body: JSON.stringify({ moduleId, parentFolderId: folder.id, name: "Kubernetes" }) })).body);
+    const nestedDocument = asRecord((await request(`/api/projects/${projectId}/documents`, { method: "POST", body: JSON.stringify({ moduleId, folderId: nestedFolder.id, title: "Readiness probes" }) })).body);
+    const folderDocuments = itemsOf((await request(`/api/projects/${projectId}/documents?moduleId=${moduleId}&folderId=${nestedFolder.id}`)).body);
+    expect(folderDocuments.map((item) => item.id)).toEqual([nestedDocument.id]);
+    expect(folderDocuments[0]?.breadcrumb).toEqual(["Deployment", "Kubernetes"]);
+    const cycle = asRecord((await request(`/api/document-folders/${String(folder.id)}/move`, { method: "POST", body: JSON.stringify({ parentFolderId: nestedFolder.id }) }, [422])).body);
+    expect(cycle.code).toBe("FOLDER_CYCLE");
+    const containerFolder = asRecord((await request(`/api/projects/${projectId}/folders`, { method: "POST", body: JSON.stringify({ moduleId, name: "Container" }) })).body);
+    const promotedFolder = asRecord((await request(`/api/projects/${projectId}/folders`, { method: "POST", body: JSON.stringify({ moduleId, parentFolderId: containerFolder.id, name: "Operations" }) })).body);
+    await request(`/api/projects/${projectId}/folders`, { method: "POST", body: JSON.stringify({ moduleId, name: "Operations" }) });
+    const deleteConflict = asRecord((await request(`/api/document-folders/${String(containerFolder.id)}`, { method: "DELETE" }, [409])).body);
+    expect(deleteConflict.code).toBe("FOLDER_DELETE_NAME_CONFLICT");
+    await request(`/api/document-folders/${String(promotedFolder.id)}`, { method: "PATCH", body: JSON.stringify({ name: "Runbooks" }) });
+    await request(`/api/document-folders/${String(containerFolder.id)}`, { method: "DELETE" });
+
+    const modulesUrl = `/api/projects/${projectId}/modules`;
+    const custom = asRecord((await request(modulesUrl,{method:"POST",body:JSON.stringify({name:"需求分析",kind:"timeline"})})).body);
+    expect(custom.key).toBeTruthy();
+    const ids=[custom.id,...modules.map(m=>m.id)];
+    await request(modulesUrl+"/reorder",{method:"POST",body:JSON.stringify({ids})});
+    expect(itemsOf((await request(modulesUrl)).body).map(m=>m.id)).toEqual(ids);
+    const fieldsUrl=modulesUrl+"/"+custom.id+"/fields";
+    const fields:unknown[]=[];
+    for(const key of ["foo","bar"]) fields.push(asRecord((await request(fieldsUrl,{method:"POST",body:JSON.stringify({key,label:key,type:"text"})})).body).id);
+    await request(fieldsUrl+"/reorder",{method:"POST",body:JSON.stringify({ids:fields.reverse()})});
+    await request(modulesUrl+"/"+custom.id,{method:"DELETE"});
+    await request(modulesUrl+"/"+custom.id+"/enable",{method:"POST"});
+    const restoredModule=itemsOf((await request(modulesUrl)).body).find(m=>m.id===custom.id);
+    expect((restoredModule?.fields as {id:string}[]).map(f=>f.id)).toEqual(fields.map(String));
+    const docId=String(document.id);
+    const other=String(nestedDocument.id);
+    const url="/api/documents/"+docId;
+    const relations=async(id:string)=>itemsOf((await request("/api/documents/"+id+"/relations")).body);
+    const link=asRecord((await request(url+"/relations",{method:"POST",body:JSON.stringify({targetDocumentId:other,relation:"links"})})).body);
+    await request(url,{method:"PATCH",body:JSON.stringify({plateJson:[{type:"p",children:[{type:"a",url:"/documents/"+other,children:[{text:"bodyretained"}]}]}]})});
+    const versions=()=>testApp.db.select({id:documentVersions.id}).from(documentVersions).where(eq(documentVersions.documentId,docId));
+    const before=await versions();
+    await request(url,{method:"PATCH",body:JSON.stringify({title:"renamedneedle"})});
+    expect(await versions()).toEqual(before);
+    const matches=async(q:string)=>itemsOf((await request("/api/search?type=document&q="+q)).body).some(i=>i.documentId===docId);
+    expect(await matches("renamedneedle")).toBe(true);
+    expect(await matches("bodyretained")).toBe(true);
+    await testApp.db.insert(knowledgeSourceScores).values({tenantId,sourceType:"document",sourceId:docId,manualWeight:1.25,createdBy:userId,updatedBy:userId});
+    await testApp.db.insert(knowledgeEdges).values({tenantId,sourceType:"document",sourceId:docId,targetType:"document",targetId:other,sourceProjectId:projectId,targetProjectId:projectId,relation:"similar_to",origin:"embedding",status:"active",weight:0.9,createdBy:userId,updatedBy:userId});
+    for(const id of [docId,other])expect((await relations(id)).some(i=>i.direction==="both")).toBe(true);
+    expect((await relations(other)).some(i=>i.id===link.id&&i.direction==="incoming"&&i.origin==="user")).toBe(true);
+    const scores=()=>testApp.db.select().from(knowledgeSourceScores).where(eq(knowledgeSourceScores.sourceId,docId));
+
+    const archived = asRecord((await request(`/api/projects/${projectId}/archive`, { method: "POST", body: JSON.stringify({}) })).body);
+    expect(archived.status).toBe("archived");
+    expect(await matches("renamedneedle")).toBe(false);
+    expect((await request(`/api/documents/${String(document.id)}`)).response.status).toBe(200);
+    const rejectedDocumentWrite = asRecord((await request(`/api/documents/${String(document.id)}`, { method: "PATCH", body: JSON.stringify({ title: "Blocked" }) }, [409])).body);
+    expect(rejectedDocumentWrite.code).toBe("PROJECT_ARCHIVED");
+    const rejectedFolderWrite = asRecord((await request(`/api/projects/${projectId}/folders`, { method: "POST", body: JSON.stringify({ moduleId, name: "Blocked" }) }, [409])).body);
+    expect(rejectedFolderWrite.code).toBe("PROJECT_ARCHIVED");
+
+    await request(`/api/projects/${projectId}/restore`, { method: "POST", body: JSON.stringify({}) });
+    await request(`/api/projects/${projectId}`, { method: "PATCH", body: JSON.stringify({ name: `${String(project.name)} renamed` }) });
+    await request(`/api/projects/${projectId}`, { method: "DELETE" }, [200]);
+    const trash = itemsOf((await request("/api/projects?status=trash")).body);
+    expect(trash.some((item) => item.id === projectId)).toBe(true);
+    expect((await request(`/api/documents/${String(nestedDocument.id)}`, {}, [404])).response.status).toBe(404);
+    await request(`/api/projects/${projectId}/restore`, { method: "POST", body: JSON.stringify({}) });
+    expect((await request(`/api/documents/${String(nestedDocument.id)}`)).response.status).toBe(200);
+    expect((await scores())[0]?.manualWeight).toBe(1.25);
+    expect((await relations(docId)).some(i=>i.id===link.id&&i.origin==="user")).toBe(true);
+    expect(await matches("renamedneedle")).toBe(true);
+    await request(url+"/relations/"+link.id,{method:"DELETE"});
+    expect((await relations(docId)).some(i=>i.targetDocumentId===other&&i.origin==="parser")).toBe(true);
+    expect(await versions()).toEqual(before);
+    await request(`/api/projects/${projectId}`, { method: "DELETE" }, [200]);
+    const purged = asRecord((await request(`/api/projects/${projectId}/permanent`, { method: "DELETE", body: JSON.stringify({ confirmName: `${String(project.name)} renamed` }) })).body);
+    expect(purged.deleted).toBe(true);
+    expect(await scores()).toHaveLength(0);
+    expect((await request(`/api/projects/${projectId}`, {}, [404])).response.status).toBe(404);
   });
 
   test("serializes concurrent upload reservations against the tenant quota", async () => {

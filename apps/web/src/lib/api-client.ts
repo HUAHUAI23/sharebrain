@@ -59,8 +59,11 @@ export const queryKeys = {
   modules: (projectId: string) => ["projects", projectId, "modules"] as const,
   records: (projectId: string, moduleId: string) =>
     ["projects", projectId, "modules", moduleId, "records"] as const,
-  documents: (projectId: string, moduleId?: string, moduleRecordId?: string | null) =>
-    ["projects", projectId, "documents", moduleId ?? "all", moduleRecordId ?? "none"] as const,
+  moduleDocuments: (projectId: string, moduleId: string) =>
+    ["projects", projectId, "documents", moduleId] as const,
+  documents: (projectId: string, moduleId?: string, moduleRecordId?: string | null, folderId?: string | null) =>
+    ["projects", projectId, "documents", moduleId ?? "all", moduleRecordId ?? "none", folderId ?? "root"] as const,
+  folders: (projectId: string, moduleId: string) => ["projects", projectId, "folders", moduleId] as const,
   document: (documentId: string) => ["documents", documentId] as const,
   documentMetadata: (documentId: string) => ["documents", documentId, "metadata"] as const,
   documentPreview: (documentId: string) => ["documents", documentId, "preview"] as const,
@@ -78,9 +81,27 @@ export const queryKeys = {
     ["knowledge", "concepts", status, sort, query] as const,
   knowledgeConcept: (conceptId: string) => ["knowledge", "concepts", conceptId, "detail"] as const,
   knowledgeProposals: (kind: string) => ["knowledge", "proposals", kind] as const,
-  knowledgeSources: (sourceType: string, query = "") =>
-    ["knowledge", "sources", sourceType, query] as const,
+  knowledgeSources: (sourceType: string, query = "") => ["knowledge", "sources", sourceType, query] as const,
   knowledgeGraph: (conceptId: string | null, depth = 1) =>
     ["knowledge", "graph", conceptId ?? "all", depth] as const,
   knowledgeAnalytics: ["knowledge", "analytics"] as const,
 };
+
+export async function refreshDocuments(
+  client: import("@tanstack/react-query").QueryClient,
+  projectId: string,
+  moduleId: string,
+  documentId?: string,
+) {
+  await Promise.all([
+    client.invalidateQueries({ queryKey: queryKeys.moduleDocuments(projectId, moduleId) }),
+    client.invalidateQueries({ queryKey: queryKeys.folders(projectId, moduleId) }),
+    client.invalidateQueries({ queryKey: queryKeys.records(projectId, moduleId) }),
+    client.invalidateQueries({ queryKey: ["search"] }),
+    client.invalidateQueries({ queryKey: ["relations"] }),
+    client.invalidateQueries({
+      queryKey: documentId ? queryKeys.document(documentId) : ["documents"],
+      predicate: (q) => !!documentId || q.queryKey[2] === "metadata",
+    }),
+  ]);
+}

@@ -10,7 +10,14 @@ export function createSearchRoutes() {
   app.get("/api/search", async (context) => {
     const query = requireQuery(context.req.query("q"), "q");
     const service = new SearchService(context.var.db);
-    return context.json({ items: await service.search(context.var.auth, query) });
+    return context.json({
+      items: await service.search(
+        context.var.auth,
+        query,
+        context.req.query("folderId"),
+        context.req.query("type") === "document",
+      ),
+    });
   });
 
   return app;

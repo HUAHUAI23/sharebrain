@@ -1,7 +1,7 @@
 import { m } from "@sharebrain/i18n";
 import { NotionEmpty, NotionIcon, NotionList, NotionListRow, NotionText } from "@sharebrain/ui/components/notion";
 import { useQuery } from "@tanstack/react-query";
-import { BookOpenText, ChevronDown, ChevronLeft, ChevronRight, NotebookText, Search } from "lucide-react";
+import { BookOpenText, ChevronDown, ChevronLeft, ChevronRight, NotebookText, Search, Settings2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { apiRequest, queryKeys } from "../../lib/api-client";
@@ -15,10 +15,11 @@ import type { Project } from "@sharebrain/contracts";
 type ProjectViewProps = {
   projectId: string;
   activeModuleId?: string;
+  activeFolderId?: string | undefined;
   onNavigate: (view: WorkspaceView) => void;
 };
 
-export function ProjectView({ projectId, activeModuleId, onNavigate }: ProjectViewProps) {
+export function ProjectView({ projectId, activeModuleId, activeFolderId, onNavigate }: ProjectViewProps) {
   const [customModulesOpen, setCustomModulesOpen] = useState(true);
   const activeModuleRef = useRef<HTMLButtonElement>(null);
   const modulesQuery = useQuery({
@@ -49,13 +50,16 @@ export function ProjectView({ projectId, activeModuleId, onNavigate }: ProjectVi
       <aside className="project-sidebar">
         <NotionListRow
           asChild
-          className="project-sidebar-header grid-cols-[16px_24px_minmax(0,1fr)] px-1.5 py-1.5"
+          className="project-sidebar-header grid-cols-[minmax(0,1fr)_auto] px-1.5 py-1.5"
         >
-          <button type="button" onClick={() => onNavigate({ type: "home" })}>
-            <ChevronLeft size={15} />
-            <NotionIcon>{(projectQuery.data?.name ?? "S").slice(0, 1).toUpperCase()}</NotionIcon>
-            <NotionText title={projectQuery.data?.name ?? "ShareBrain"} description={m.workspace_personal()} />
-          </button>
+          <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-1">
+            <button type="button" className="grid min-w-0 grid-cols-[16px_24px_minmax(0,1fr)] items-center gap-2 text-left" onClick={() => onNavigate({ type: "home" })}>
+              <ChevronLeft size={15} />
+              <NotionIcon>{(projectQuery.data?.name ?? "S").slice(0, 1).toUpperCase()}</NotionIcon>
+              <NotionText title={projectQuery.data?.name ?? "ShareBrain"} description={projectQuery.data?.status === "archived" ? m.project_archived_badge() : m.workspace_personal()} />
+            </button>
+            <button type="button" aria-label={m.project_settings_title()} className="rounded p-1 hover:bg-accent" onClick={() => onNavigate({ type: "project-settings", projectId })}><Settings2 size={14} /></button>
+          </div>
         </NotionListRow>
         <div className="sidebar-search">
           <Search size={14} />
@@ -131,9 +135,9 @@ export function ProjectView({ projectId, activeModuleId, onNavigate }: ProjectVi
         <div className="project-accountbar"><AccountMenu /></div>
         {activeModule ? (
           activeModule.kind === "timeline" ? (
-            <TimelineModule projectId={projectId} moduleId={activeModule.id} module={activeModule} onNavigate={onNavigate} />
+            <TimelineModule projectId={projectId} moduleId={activeModule.id} module={activeModule} readOnly={!projectQuery.data?.capabilities?.canEditContent} onNavigate={onNavigate} />
           ) : (
-            <CollectionModule projectId={projectId} moduleId={activeModule.id} module={activeModule} onNavigate={onNavigate} />
+            <CollectionModule key={activeModule.id} projectId={projectId} moduleId={activeModule.id} module={activeModule} folderId={activeFolderId} readOnly={!projectQuery.data?.capabilities?.canEditContent} onNavigate={onNavigate} />
           )
         ) : (
           <NotionEmpty className="p-20">{m.common_empty_module()}</NotionEmpty>

@@ -15,6 +15,7 @@ import { HomeView } from "../features/home/home-view";
 import { ModuleTemplatesView } from "../features/modules/module-templates-view";
 import { KnowledgeManagementView } from "../features/knowledge-management/knowledge-management-view";
 import { ProjectView } from "../features/project/project-view";
+import { ProjectSettingsView } from "../features/project/project-settings-view";
 import { StorageView } from "../features/storage/storage-view";
 import { WorkspaceRoot } from "../features/workspace/workspace-root";
 import type {
@@ -81,9 +82,16 @@ const projectRoute = createRoute({
   component: ProjectRouteComponent,
 });
 
+const projectSettingsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "projects/$projectId/settings",
+  component: ProjectSettingsRouteComponent,
+});
+
 const projectModuleRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "projects/$projectId/modules/$moduleId",
+  validateSearch: (search) => z.object({ folderId: z.string().uuid().optional() }).catch({}).parse(search),
   component: ProjectModuleRouteComponent,
 });
 
@@ -112,6 +120,7 @@ const routeTree = rootRoute.addChildren([
   storageRoute,
   knowledgeRoute,
   projectRoute,
+  projectSettingsRoute,
   projectModuleRoute,
   documentLookupRoute,
   moduleDocumentRoute,
@@ -155,6 +164,7 @@ function useWorkspaceNavigate() {
           void navigate({
             to: "/projects/$projectId/modules/$moduleId",
             params: { projectId: view.projectId, moduleId: view.moduleId },
+            search: view.folderId ? { folderId: view.folderId } : {},
           });
           return;
         }
@@ -163,6 +173,11 @@ function useWorkspaceNavigate() {
           to: "/projects/$projectId",
           params: { projectId: view.projectId },
         });
+        return;
+      }
+
+      if (view.type === "project-settings") {
+        void navigate({ to: "/projects/$projectId/settings", params: { projectId: view.projectId } });
         return;
       }
 
@@ -248,11 +263,18 @@ function ProjectRouteComponent() {
   return <ProjectView projectId={projectId} onNavigate={onNavigate} />;
 }
 
+function ProjectSettingsRouteComponent() {
+  const onNavigate = useWorkspaceNavigate();
+  const { projectId } = projectSettingsRoute.useParams();
+  return <ProjectSettingsView projectId={projectId} onBack={() => onNavigate({ type: "project", projectId })} />;
+}
+
 function ProjectModuleRouteComponent() {
   const onNavigate = useWorkspaceNavigate();
   const { moduleId, projectId } = projectModuleRoute.useParams();
+  const { folderId } = projectModuleRoute.useSearch();
 
-  return <ProjectView projectId={projectId} activeModuleId={moduleId} onNavigate={onNavigate} />;
+  return <ProjectView projectId={projectId} activeModuleId={moduleId} {...(folderId ? { activeFolderId: folderId } : {})} onNavigate={onNavigate} />;
 }
 
 function ModuleDocumentRouteComponent() {

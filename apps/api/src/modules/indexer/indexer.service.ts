@@ -1,17 +1,18 @@
 // 维护轻量搜索读模型并投递 durable 知识索引任务，禁止在 HTTP 热路径执行 embedding。
-import { cleanupKnowledgeTarget, enqueueKnowledgeIndexJob } from "@sharebrain/db";
+import { cleanupKnowledgeTarget, enqueueKnowledgeIndexJob, replaceDocumentLinks } from "@sharebrain/db";
 import {
   documents,
+  documentVersions,
   moduleRecords,
   projectModules,
   projects,
   searchItems,
 } from "@sharebrain/db/schema";
 import { tokenizeForSearch } from "@sharebrain/knowledge";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, desc, eq, isNull } from "drizzle-orm";
 
 import type { AuthContext } from "@sharebrain/contracts";
-import type { DatabaseClient } from "@sharebrain/db";
+import type { DatabaseClient, DocumentVersionStoreClient } from "@sharebrain/db";
 
 export function extractTextFromPlate(value: unknown): string {
   if (typeof value === "string") return value;
@@ -23,6 +24,8 @@ export function extractTextFromPlate(value: unknown): string {
   const childText = extractTextFromPlate(record.children);
   return [ownText, childText].filter(Boolean).join("");
 }
+
+export { extractDocumentLinkTargets } from "@sharebrain/db";
 
 export class IndexerService {
   constructor(
@@ -40,13 +43,7 @@ export class IndexerService {
     const [document] = await this.db
       .select()
       .from(documents)
-      .where(
-        and(
-          eq(documents.id, documentId),
-          eq(documents.tenantId, auth.tenantId),
-          isNull(documents.deletedAt),
-        ),
-      )
+      .where(and(eq(documents.id, documentId), eq(documents.tenantId, auth.tenantId), isNull(documents.deletedAt)))
       .limit(1);
     if (!document) return;
 
@@ -64,6 +61,16 @@ export class IndexerService {
       pathText: document.title,
       metadata: {},
     });
+    await this.db.transaction((tx) =>
+      replaceDocumentLinks(tx, {
+        tenantId: auth.tenantId,
+        projectId: document.projectId,
+        documentId: document.id,
+        plateJson,
+        actorId: auth.userId,
+        now: new Date(),
+      }),
+    );
 
     if (this.knowledgeIndexEnabled && revisionId) {
       await enqueueKnowledgeIndexJob(this.db, {
@@ -95,15 +102,72 @@ export class IndexerService {
       targetType: "document",
       targetId: documentId,
       actorId: auth.userId,
+      preserveUserData: true,
     });
-    if (!this.knowledgeIndexEnabled) return;
-    await enqueueKnowledgeIndexJob(this.db, {
-      tenantId: auth.tenantId,
-      targetType: "document",
-      targetId: documentId,
-      reason: "deleted",
-      actorId: auth.userId,
-    });
+  }
+
+  async refreshDocumentTitle(
+    tx: DocumentVersionStoreClient,
+    auth: AuthContext,
+    document: typeof documents.$inferSelect,
+  ) {
+    const [latest] = await tx
+      .select({ plainText: documentVersions.plainText, revisionId: documentVersions.revisionId })
+      .from(documentVersions)
+      .where(
+        and(
+          eq(documentVersions.documentId, document.id),
+          eq(documentVersions.tenantId, auth.tenantId),
+          isNull(documentVersions.deletedAt),
+        ),
+      )
+      .orderBy(desc(documentVersions.versionNo))
+      .limit(1);
+    const content = latest?.plainText || document.title;
+    const values = {
+      title: document.title,
+      pathText: document.title,
+      content,
+      searchText: tokenizeForSearch([document.title, content].join("\n")),
+      updatedAt: new Date(),
+      updatedBy: auth.userId,
+    };
+    const updated = await tx
+      .update(searchItems)
+      .set(values)
+      .where(
+        and(
+          eq(searchItems.tenantId, auth.tenantId),
+          eq(searchItems.entityType, "document"),
+          eq(searchItems.entityId, document.id),
+          isNull(searchItems.blockId),
+          isNull(searchItems.deletedAt),
+        ),
+      )
+      .returning({ id: searchItems.id });
+    if (!updated.length)
+      await tx
+        .insert(searchItems)
+        .values({
+          ...values,
+          tenantId: auth.tenantId,
+          projectId: document.projectId,
+          documentId: document.id,
+          entityId: document.id,
+          entityType: "document",
+          createdBy: auth.userId,
+          tags: [],
+          metadata: {},
+        });
+    if (this.knowledgeIndexEnabled && latest?.revisionId)
+      await enqueueKnowledgeIndexJob(tx, {
+        tenantId: auth.tenantId,
+        targetType: "document",
+        targetId: document.id,
+        revisionId: latest.revisionId,
+        reason: "manual",
+        actorId: auth.userId,
+      });
   }
 
   async indexModuleRecord(auth: AuthContext, recordId: string) {
@@ -174,6 +238,7 @@ export class IndexerService {
         and(
           eq(projects.id, projectId),
           eq(projects.tenantId, auth.tenantId),
+          eq(projects.status, "active"),
           isNull(projects.deletedAt),
         ),
       )
@@ -202,18 +267,6 @@ export class IndexerService {
         actorId: auth.userId,
       });
     }
-  }
-
-  async removeProject(auth: AuthContext, projectId: string) {
-    await this.removeSearchItem(auth, "project", projectId);
-    if (!this.knowledgeIndexEnabled) return;
-    await enqueueKnowledgeIndexJob(this.db, {
-      tenantId: auth.tenantId,
-      targetType: "project",
-      targetId: projectId,
-      reason: "deleted",
-      actorId: auth.userId,
-    });
   }
 
   private async removeSearchItem(auth: AuthContext, entityType: string, entityId: string) {

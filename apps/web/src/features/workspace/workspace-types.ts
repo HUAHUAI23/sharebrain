@@ -15,7 +15,8 @@ export type WorkspaceView =
   | { type: "home" }
   | { type: "new-project-settings" }
   | { type: "storage-settings" }
-  | { type: "project"; projectId: string; moduleId?: string; recordId?: string }
+  | { type: "project"; projectId: string; moduleId?: string; recordId?: string; folderId?: string }
+  | { type: "project-settings"; projectId: string }
   | { type: "document"; projectId: string; moduleId: string; documentId: string; recordId?: string }
   | { type: "document-lookup"; documentId: string };
 
@@ -26,7 +27,8 @@ export type ModulesResponse = { items: ProjectModule[] };
 export type ModuleTemplatesResponse = { items: ModuleTemplate[] };
 export type RecordsResponse = { items: ModuleRecord[] };
 export type DocumentsResponse = { items: DocumentSummary[] };
-export type SearchResponse = { items: Array<{ id: string; title: string; snippet: string; entityType: string; projectId: string | null; documentId: string | null }> };
+export type DocumentFoldersResponse = { items: import("@sharebrain/contracts").DocumentFolder[] };
+export type SearchResponse = { items: Array<{ id: string; title: string; snippet: string; projectName?: string; entityType: string; projectId: string | null; documentId: string | null; breadcrumb?: string[] }> };
 export type DocumentResponse = DocumentDetail;
 export type DocumentMetadataResponse = DocumentMetadata;
 export type DocumentPreviewResponse = DocumentPreview;

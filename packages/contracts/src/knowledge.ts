@@ -66,6 +66,7 @@ export const aiCitationSchema = z.object({
   chunkIndex: z.number().int().min(0).nullable(),
   blockIds: z.array(z.string()),
   headingPath: z.array(z.string()),
+  folderPath: z.array(z.string()).optional(),
   title: z.string(),
   snippet: z.string().nullable(),
   tier: z.enum(["active_project", "tenant_global", "graph_expanded"]),
