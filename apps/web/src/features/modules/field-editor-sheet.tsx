@@ -1,16 +1,24 @@
-// 编辑初始模块动态字段，保持字段类型、默认值和选项在同一类型化表单中。
+// 默认模块和项目模块共用同一个字段编辑器。
 import { m } from "@sharebrain/i18n";
 import { Button } from "@sharebrain/ui/components/button";
-import { Checkbox } from "@sharebrain/ui/components/checkbox";
-import { Field, FieldLabel } from "@sharebrain/ui/components/field";
 import { Input } from "@sharebrain/ui/components/input";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@sharebrain/ui/components/select";
-import { Sheet, SheetContent, SheetFooter, SheetHeader, SheetTitle } from "@sharebrain/ui/components/sheet";
+import { NotionSegmentedButton, NotionSegmentedControl } from "@sharebrain/ui/components/notion";
+import {
+  Sheet,
+  SheetClose,
+  SheetContent,
+  SheetFooter,
+  SheetHeader,
+  SheetTitle,
+} from "@sharebrain/ui/components/sheet";
+import { Switch } from "@sharebrain/ui/components/switch";
+import { useIsMobile } from "@sharebrain/ui/hooks/use-mobile";
 import { useForm } from "@tanstack/react-form";
-import { Check, ListPlus, Trash2 } from "lucide-react";
-import { useEffect } from "react";
+import { Plus, X } from "lucide-react";
+import { useEffect, useRef } from "react";
 
 import { DynamicFieldControl, formatModuleFieldValue } from "../dynamic-fields/dynamic-field-control";
+import { FieldTypeIcon } from "./field-type-icon";
 import { getFieldTypeLabel, moduleFieldTypes, slugifyKey } from "./module-template-utils";
 
 import type {
@@ -33,6 +41,71 @@ type FieldEditorSheetProps = {
   onSave: (payload: FieldPayload) => Promise<void>;
 };
 
+function newOption(): ModuleFieldOption {
+  return { id: `option-${crypto.randomUUID()}`, label: "", color: "gray" };
+}
+
+function FieldOptions({
+  options,
+  onChange,
+}: {
+  options: ModuleFieldOption[];
+  onChange: (options: ModuleFieldOption[]) => void;
+}) {
+  const focusId = useRef<string | null>(null);
+
+  function addOption() {
+    const option = newOption();
+    focusId.current = option.id;
+    onChange([...options, option]);
+  }
+
+  return (
+    <fieldset className="grid min-w-0 grid-cols-1 gap-1.5">
+      <legend className="mb-2 text-sm">{m.field_options_label()}</legend>
+      {options.map((option, index) => (
+        <div className="flex items-center gap-1" key={option.id}>
+          <Input
+            ref={(node) => {
+              if (node && focusId.current === option.id) {
+                focusId.current = null;
+                node.focus();
+              }
+            }}
+            aria-label={m.field_option_number({ index: index + 1 })}
+            placeholder={m.field_option_number({ index: index + 1 })}
+            value={option.label}
+            onChange={(event) =>
+              onChange(
+                options.map((entry) => (entry.id === option.id ? { ...entry, label: event.target.value } : entry)),
+              )
+            }
+            onKeyDown={(event) => {
+              if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+              event.preventDefault();
+              if (option.label.trim()) addOption();
+            }}
+          />
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="text-muted-foreground"
+            aria-label={m.common_delete_named({ name: option.label || String(index + 1) })}
+            onClick={() => onChange(options.filter((entry) => entry.id !== option.id))}
+          >
+            <X />
+          </Button>
+        </div>
+      ))}
+      <Button type="button" variant="ghost" size="sm" className="w-fit text-muted-foreground" onClick={addOption}>
+        <Plus />
+        {m.field_option_add()}
+      </Button>
+    </fieldset>
+  );
+}
+
 export function FieldEditorSheet({
   open,
   onOpenChange,
@@ -43,14 +116,17 @@ export function FieldEditorSheet({
   onEdit,
   onSave,
 }: FieldEditorSheetProps) {
+  const isMobile = useIsMobile();
+  const nameInput = useRef<HTMLInputElement>(null);
   const form = useForm({
     defaultValues: toFieldDraft(field),
     onSubmit: async ({ value }) => {
+      if (isSaving || !canSaveField(value)) return;
       try {
         await onSave({
           ...(field ? { id: field.id } : {}),
           key: field?.key ?? (slugifyKey(value.label) || `field-${Date.now()}`),
-          label: value.label.trim() || m.field_untitled(),
+          label: value.label.trim(),
           type: value.type,
           required: value.required,
           defaultKind: value.defaultKind,
@@ -59,208 +135,216 @@ export function FieldEditorSheet({
         });
         onOpenChange(false);
       } catch {
-        return;
+        // 保存错误由调用方传回，保留当前输入以便重试。
       }
     },
   });
 
   useEffect(() => {
-    form.reset(toFieldDraft(field));
+    if (open) form.reset(toFieldDraft(field));
   }, [field?.id, form, open]);
+
+  function changeType(type: ModuleFieldType) {
+    onEdit();
+    form.setFieldValue("type", type);
+    form.setFieldValue("defaultKind", "none");
+    form.setFieldValue("defaultValue", null);
+    if (type === "select" && !form.state.values.options.length) {
+      form.setFieldValue("options", [newOption()]);
+    }
+  }
 
   return (
     <Sheet
       open={open}
-      onOpenChange={(nextOpen) => {
-        if (!nextOpen && isSaving) return;
-        onOpenChange(nextOpen);
+      onOpenChange={(next) => {
+        if (!isSaving) onOpenChange(next);
       }}
     >
-      <SheetContent className="w-full sm:max-w-[520px]">
-        <SheetHeader className="border-b border-border-subtle px-6 py-5">
-          <SheetTitle className="text-base">{field ? m.field_edit_title() : m.field_create_title()}</SheetTitle>
+      <SheetContent
+        side={isMobile ? "bottom" : "right"}
+        aria-describedby={undefined}
+        showCloseButton={false}
+        className={
+          isMobile
+            ? "max-h-[94dvh] rounded-t-md"
+            : "inset-y-auto top-[10dvh] right-6 h-auto max-h-[84dvh] w-full rounded-md border shadow-lg sm:max-w-md"
+        }
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          nameInput.current?.focus();
+        }}
+      >
+        <SheetHeader className="shrink-0 flex-row items-center justify-between px-4 pt-4 pb-2 sm:px-5">
+          <SheetTitle className="text-base font-semibold">
+            {field ? m.field_edit_title() : m.field_create_title()}
+          </SheetTitle>
+          <SheetClose asChild>
+            <Button
+              type="button"
+              disabled={isSaving}
+              variant="ghost"
+              size="icon-sm"
+              aria-label={m.common_close()}
+              className="text-muted-foreground"
+            >
+              <X />
+            </Button>
+          </SheetClose>
         </SheetHeader>
         <form
-          className="flex min-h-0 flex-1 flex-col"
+          className="flex min-h-0 flex-col"
           onSubmit={(event) => {
             event.preventDefault();
             void form.handleSubmit();
           }}
         >
-          <div className="grid flex-1 content-start gap-5 overflow-y-auto px-6 py-5">
-            <form.Field name="label">
-              {(formField) => (
-                <Field>
-                  <FieldLabel htmlFor={formField.name}>{m.field_label_label()}</FieldLabel>
-                  <Input
-                    id={formField.name}
-                    value={formField.state.value}
-                    onChange={(event) => {
-                      onEdit();
-                      formField.handleChange(event.target.value);
-                    }}
-                  />
-                </Field>
-              )}
-            </form.Field>
-            <form.Field name="type">
-              {(formField) => (
-                <Field>
-                  <FieldLabel>{m.field_type_label()}</FieldLabel>
-                  <Select
-                    value={formField.state.value}
-                    onValueChange={(value) => {
-                      onEdit();
-                      formField.handleChange(value as ModuleFieldType);
-                      form.setFieldValue("defaultKind", "none");
-                      form.setFieldValue("defaultValue", null);
-                    }}
-                  >
-                    <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      {moduleFieldTypes.map((type) => (
-                        <SelectItem key={type} value={type}>{getFieldTypeLabel(type)}</SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </Field>
-              )}
-            </form.Field>
-            <form.Field name="required">
-              {(formField) => (
-                <label className="flex min-h-10 items-center gap-2 rounded-sm bg-muted/50 px-3 text-sm">
-                  <Checkbox
-                    checked={formField.state.value}
-                    onCheckedChange={(checked) => {
-                      onEdit();
-                      formField.handleChange(checked === true);
-                    }}
-                  />
-                  {m.field_required()}
-                </label>
-              )}
-            </form.Field>
-            <form.Subscribe selector={(state) => state.values.type}>
-              {(type) => (
-                <form.Field name="defaultKind">
-                  {(formField) => (
-                    <Field>
-                      <FieldLabel>{m.field_default_kind_label()}</FieldLabel>
-                      <Select
-                        value={formField.state.value}
-                        onValueChange={(value) => {
-                          const defaultKind = value as FieldDefaultKind;
-                          onEdit();
-                          formField.handleChange(defaultKind);
-                          form.setFieldValue(
-                            "defaultValue",
-                            defaultKind === "literal" && type === "boolean" ? false : null,
-                          );
-                        }}
-                      >
-                        <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
-                        <SelectContent>
-                          {getDefaultKinds(type).map((kind) => (
-                            <SelectItem key={kind} value={kind}>{getDefaultKindLabel(kind)}</SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </Field>
-                  )}
-                </form.Field>
-              )}
-            </form.Subscribe>
-            <form.Subscribe selector={(state) => [state.values.type, state.values.defaultKind, state.values.options] as const}>
-              {([type, defaultKind, options]) => defaultKind === "literal" ? (
-                <form.Field name="defaultValue">
-                  {(formField) => (
-                    <Field>
-                      <FieldLabel>{m.field_default_value_label()}</FieldLabel>
-                      <DynamicFieldControl
-                        type={type}
+          <div className="min-h-0 overflow-y-auto px-4 pt-2 pb-4 sm:px-5">
+            <fieldset disabled={isSaving} className="grid min-w-0 grid-cols-1 gap-4">
+              <form.Field name="label">
+                {(input) => (
+                  <label className="grid gap-2 text-sm">
+                    {m.field_label_label()}
+                    <Input
+                      ref={nameInput}
+                      maxLength={120}
+                      placeholder={m.field_label_example()}
+                      className="h-9 border-border bg-background"
+                      value={input.state.value}
+                      onChange={(event) => {
+                        onEdit();
+                        input.handleChange(event.target.value);
+                      }}
+                    />
+                  </label>
+                )}
+              </form.Field>
+              <form.Subscribe selector={(state) => state.values.type}>
+                {(type) => (
+                  <fieldset className="grid min-w-0 grid-cols-4 gap-1.5">
+                    <legend className="mb-2 text-sm">{m.field_type_label()}</legend>
+                    {moduleFieldTypes.map((choice) => (
+                      <label key={choice} className="min-w-0 cursor-pointer">
+                        <input
+                          type="radio"
+                          name="field-type"
+                          className="peer sr-only"
+                          checked={choice === type}
+                          value={choice}
+                          onChange={() => changeType(choice)}
+                        />
+                        <span className="flex min-h-14 flex-col items-center justify-center gap-1 rounded-md border border-border-subtle px-0.5 py-1 text-center text-xs text-muted-foreground hover:bg-muted peer-checked:border-foreground/50 peer-checked:bg-muted peer-checked:font-medium peer-checked:text-foreground peer-focus-visible:ring-2 peer-focus-visible:ring-ring">
+                          <FieldTypeIcon type={choice} />
+                          {getFieldTypeLabel(choice)}
+                        </span>
+                      </label>
+                    ))}
+                  </fieldset>
+                )}
+              </form.Subscribe>
+              <form.Subscribe selector={(state) => state.values}>
+                {({ type, options, defaultKind, defaultValue }) => (
+                  <>
+                    {type === "select" && (
+                      <FieldOptions
                         options={options}
-                        members={members}
-                        value={formField.state.value}
-                        onValueChange={(value) => {
+                        onChange={(next) => {
                           onEdit();
-                          formField.handleChange(value);
+                          form.setFieldValue("options", next);
+                          if (
+                            defaultValue &&
+                            !next.some((entry) => entry.id === defaultValue && entry.label.trim())
+                          ) {
+                            form.setFieldValue("defaultValue", null);
+                          }
                         }}
-                        ariaLabel={m.field_default_value_label()}
                       />
-                    </Field>
-                  )}
-                </form.Field>
-              ) : null}
-            </form.Subscribe>
-            <form.Subscribe selector={(state) => state.values.type}>
-              {(type) => type === "select" ? (
-                <form.Field name="options" mode="array">
-                  {(optionsField) => (
-                    <Field>
-                      <FieldLabel>{m.field_options_label()}</FieldLabel>
-                      <div className="grid gap-2">
-                        {optionsField.state.value.map((option, index) => (
-                          <div className="grid grid-cols-[minmax(0,1fr)_32px] gap-2" key={option.id}>
-                            <form.Field name={`options[${index}].label`}>
-                              {(optionField) => (
-                                <Input
-                                  value={optionField.state.value}
-                                  onChange={(event) => {
-                                    onEdit();
-                                    optionField.handleChange(event.target.value);
-                                  }}
-                                />
-                              )}
-                            </form.Field>
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon"
-                              aria-label={m.common_delete_named({ name: option.label || String(index + 1) })}
+                    )}
+                    <div className="grid min-w-0 grid-cols-1 gap-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-sm">{m.field_default_kind_label()}</span>
+                        <NotionSegmentedControl role="group" aria-label={m.field_default_kind_label()}>
+                          {getDefaultKinds(type).map((kind) => (
+                            <NotionSegmentedButton
+                              key={kind}
+                              active={kind === defaultKind}
+                              className="min-h-8 whitespace-normal px-2"
                               onClick={() => {
+                                if (defaultKind === kind) return;
                                 onEdit();
-                                if (form.state.values.defaultValue === option.id) {
-                                  form.setFieldValue("defaultValue", null);
-                                }
-                                optionsField.removeValue(index);
+                                form.setFieldValue("defaultKind", kind);
+                                form.setFieldValue(
+                                  "defaultValue",
+                                  kind === "literal" && type === "boolean" ? false : null,
+                                );
                               }}
                             >
-                              <Trash2 />
-                            </Button>
-                          </div>
-                        ))}
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          className="w-fit"
-                          onClick={() => {
-                            onEdit();
-                            optionsField.pushValue({ id: `option-${crypto.randomUUID()}`, label: "", color: "gray" });
-                          }}
-                        >
-                          <ListPlus />
-                          {m.field_option_add()}
-                        </Button>
+                              {getDefaultKindLabel(kind)}
+                            </NotionSegmentedButton>
+                          ))}
+                        </NotionSegmentedControl>
                       </div>
-                    </Field>
-                  )}
-                </form.Field>
-              ) : null}
-            </form.Subscribe>
-            {error ? <p className="m-0 text-sm text-destructive">{error}</p> : null}
+                      {defaultKind === "literal" && (
+                        <DynamicFieldControl
+                          type={type}
+                          members={members}
+                          options={options.filter((option) => option.label.trim())}
+                          value={defaultValue}
+                          disabled={isSaving}
+                          ariaLabel={m.field_default_value_label()}
+                          onValueChange={(value) => {
+                            onEdit();
+                            form.setFieldValue("defaultValue", value);
+                          }}
+                        />
+                      )}
+                    </div>
+                  </>
+                )}
+              </form.Subscribe>
+              <form.Field name="required">
+                {(input) => (
+                  <label className="flex min-h-8 items-center justify-between gap-2 text-sm">
+                    {m.field_required()}
+                    <Switch
+                      checked={input.state.value}
+                      onCheckedChange={(checked) => {
+                        onEdit();
+                        input.handleChange(checked);
+                      }}
+                    />
+                  </label>
+                )}
+              </form.Field>
+            </fieldset>
           </div>
-          <SheetFooter className="flex-row justify-end border-t border-border-subtle px-6 py-4">
-            <Button type="button" variant="ghost" disabled={isSaving} onClick={() => onOpenChange(false)}>
-              {m.common_cancel()}
-            </Button>
+          <SheetFooter className="shrink-0 gap-2 border-t border-border-subtle px-4 py-3 sm:px-5">
+            {error && (
+              <p role="alert" className="break-words text-sm text-destructive">
+                {error}
+              </p>
+            )}
             <form.Subscribe selector={(state) => state.values}>
-              {(values) => (
-                <Button type="submit" disabled={isSaving || !canSaveField(values)}>
-                  <Check />
-                  {m.common_save()}
-                </Button>
-              )}
+              {(values) => {
+                const valid = canSaveField(values);
+                return (
+                  <div className="flex items-center justify-end gap-2">
+                    {!valid && values.label.trim() && !error && (
+                      <span role="status" className="mr-auto text-xs text-muted-foreground">
+                        {values.type === "select" && !values.options.some((option) => option.label.trim())
+                          ? m.field_add_option_hint()
+                          : m.field_default_missing()}
+                      </span>
+                    )}
+                    <Button type="button" variant="ghost" disabled={isSaving} onClick={() => onOpenChange(false)}>
+                      {m.common_cancel()}
+                    </Button>
+                    <Button type="submit" disabled={isSaving || !valid}>
+                      {m.common_save()}
+                    </Button>
+                  </div>
+                );
+              }}
             </form.Subscribe>
           </SheetFooter>
         </form>
@@ -307,10 +391,10 @@ function getDefaultKindLabel(kind: FieldDefaultKind) {
   return labels[kind];
 }
 
-export function getDefaultSummary(field: ModuleTemplateField) {
+export function getDefaultSummary(field: ModuleTemplateField, members: TenantMember[]) {
   if (field.defaultKind === "none") return "";
   if (field.defaultKind !== "literal") return getDefaultKindLabel(field.defaultKind);
-  return formatModuleFieldValue(field, field.defaultValue);
+  return formatModuleFieldValue(field, field.defaultValue, members);
 }
 
 function canSaveField(value: FieldDraft) {
@@ -318,11 +402,10 @@ function canSaveField(value: FieldDraft) {
   if (value.type === "select" && !value.options.some((option) => option.label.trim())) return false;
   if (value.defaultKind !== "literal") return true;
   if (value.type === "boolean") return typeof value.defaultValue === "boolean";
-  if (value.type === "number") return typeof value.defaultValue === "number" && Number.isFinite(value.defaultValue);
+  if (value.type === "number")
+    return typeof value.defaultValue === "number" && Number.isFinite(value.defaultValue);
   if (value.type === "select") {
-    return value.options.some(
-      (option) => option.id === value.defaultValue && option.label.trim().length > 0,
-    );
+    return value.options.some((option) => option.id === value.defaultValue && option.label.trim().length > 0);
   }
   return typeof value.defaultValue === "string" && value.defaultValue.trim().length > 0;
 }

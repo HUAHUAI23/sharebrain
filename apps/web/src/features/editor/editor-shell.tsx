@@ -1,4 +1,3 @@
-import {DocumentRelationsPanel} from "./document-relations-panel";
 // 组合文档元数据、Plate/Yjs 协作和历史面板，并配置长文档渲染预算。
 import { YjsPlugin } from "@platejs/yjs/react";
 import {
@@ -67,6 +66,7 @@ import {
   DocumentHistoryPanel,
   type DocumentHistoryTab,
 } from "./document-activity-history";
+import { DocumentRelationsPanel } from "./document-relations-panel";
 import { DocumentActivityRevision } from "./document-activity-revision";
 import { DocumentVersionHistory } from "./document-version-history";
 import { CURRENT_DOCUMENT_VERSION_KEY } from "./document-version-history.state";
@@ -257,8 +257,6 @@ export function EditorShell({ projectId, moduleId, documentId, recordId, onNavig
   }
 
   return (
-    <>
-    <DocumentRelationsPanel key={"relations-"+documentId} readOnly={!project.data?.capabilities?.canEditContent} documentId={documentId} onNavigate={onNavigate} />
     <DocumentEditor
       key={documentId}
       projectId={projectId}
@@ -278,7 +276,6 @@ export function EditorShell({ projectId, moduleId, documentId, recordId, onNavig
       members={members.data?.items ?? emptyMembers}
       onNavigate={onNavigate}
     />
-    </>
   );
 }
 
@@ -316,6 +313,7 @@ function DocumentEditor({
   onNavigate,
 }: DocumentEditorProps) {
   const queryClient = useQueryClient();
+  const [relationsOpen, setRelationsOpen] = useState(false);
   const [title, setTitle] = useState(normalizeDocumentTitleInput(initialDocument.title));
   const initialPreviewValue = useMemo(
     () => (initialPreview ? toPlateValue(initialPreview) : null),
@@ -741,6 +739,14 @@ function DocumentEditor({
 
   return (
     <main className="editor-page">
+      {relationsOpen && (
+        <DocumentRelationsPanel
+          documentId={documentId}
+          readOnly={projectArchived}
+          onNavigate={onNavigate}
+          onClose={() => setRelationsOpen(false)}
+        />
+      )}
       <EditorUploadProvider
         uploadFile={uploadEditorFile}
         onError={(error) => {
@@ -792,6 +798,7 @@ function DocumentEditor({
               <CommentsPopoverButton />
               <SuggestionModeToggle />
               <EditorMoreMenu
+                onOpenRelations={() => setRelationsOpen(true)}
                 fileName={title || "document"}
                 {...(capabilities?.versionHistoryRead
                   ? {

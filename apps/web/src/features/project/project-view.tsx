@@ -1,7 +1,9 @@
+import { Tooltip, TooltipTrigger, TooltipContent } from "@sharebrain/ui/components/tooltip";
+import { Button } from "@sharebrain/ui/components/button";
 import { m } from "@sharebrain/i18n";
 import { NotionEmpty, NotionIcon, NotionList, NotionListRow, NotionText } from "@sharebrain/ui/components/notion";
 import { useQuery } from "@tanstack/react-query";
-import { BookOpenText, ChevronDown, ChevronLeft, ChevronRight, NotebookText, Search, Settings2 } from "lucide-react";
+import { BookOpenText, ChevronDown, ChevronLeft, ChevronRight, NotebookText, Search, Settings } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { apiRequest, queryKeys } from "../../lib/api-client";
@@ -58,7 +60,16 @@ export function ProjectView({ projectId, activeModuleId, activeFolderId, onNavig
               <NotionIcon>{(projectQuery.data?.name ?? "S").slice(0, 1).toUpperCase()}</NotionIcon>
               <NotionText title={projectQuery.data?.name ?? "ShareBrain"} description={projectQuery.data?.status === "archived" ? m.project_archived_badge() : m.workspace_personal()} />
             </button>
-            <button type="button" aria-label={m.project_settings_title()} className="rounded p-1 hover:bg-accent" onClick={() => onNavigate({ type: "project-settings", projectId })}><Settings2 size={14} /></button>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button variant="ghost" size="icon" aria-label={m.project_settings_title()}
+                  className="text-muted-foreground hover:text-foreground"
+                  onClick={() => onNavigate({ type: "project-settings", projectId })}>
+                  <Settings size={16} strokeWidth={1.75} />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom">{m.project_settings_title()}</TooltipContent>
+            </Tooltip>
           </div>
         </NotionListRow>
         <div className="sidebar-search">

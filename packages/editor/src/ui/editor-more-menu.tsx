@@ -6,6 +6,7 @@ import {
   ArrowUpToLineIcon,
   EyeIcon,
   HistoryIcon,
+  Link2Icon,
   MoreHorizontalIcon,
   PenIcon,
 } from 'lucide-react';
@@ -39,9 +40,11 @@ import {
 export function EditorMoreMenu({
   fileName = 'document',
   onOpenVersionHistory,
+  onOpenRelations,
   versionHistoryLabel = 'Version history',
 }: {
   fileName?: string;
+  onOpenRelations?: () => void;
   onOpenVersionHistory?: () => void;
   versionHistoryLabel?: string;
 }) {
@@ -129,6 +132,12 @@ export function EditorMoreMenu({
       </DropdownMenuTrigger>
 
       <DropdownMenuContent align="end" className="min-w-[200px]">
+        {onOpenRelations && (
+          <DropdownMenuItem onSelect={onOpenRelations}>
+            <Link2Icon />
+            {m.document_relations_title()}
+          </DropdownMenuItem>
+        )}
         {onOpenVersionHistory ? (
           <>
             <DropdownMenuGroup>

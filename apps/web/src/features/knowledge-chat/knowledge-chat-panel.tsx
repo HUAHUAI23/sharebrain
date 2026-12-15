@@ -123,6 +123,7 @@ export function KnowledgeChatPanel() {
   const isMobile = useIsMobile();
   const matchRoute = useMatchRoute();
   const projectMatch = matchRoute({ to: "/projects/$projectId", fuzzy: true });
+  const inTemplateToolbar = isMobile && !!matchRoute({ to: "/settings/new-project", fuzzy: true });
   const activeProjectId = projectMatch ? projectMatch.projectId : null;
   const open = useKnowledgeChatStore((state) => state.open);
   const setOpen = useKnowledgeChatStore((state) => state.setOpen);
@@ -147,8 +148,13 @@ export function KnowledgeChatPanel() {
           <TooltipTrigger asChild>
             <Button
               type="button"
-              size="icon-lg"
-              className="fixed right-5 bottom-5 z-40 rounded-full shadow-md"
+              size={inTemplateToolbar ? "icon" : "icon-lg"}
+              variant={inTemplateToolbar ? "ghost" : "default"}
+              className={
+                inTemplateToolbar
+                  ? "fixed top-1.5 right-14 z-40 rounded-full text-muted-foreground"
+                  : "fixed right-5 bottom-5 z-40 rounded-full shadow-md"
+              }
               aria-label={m.chat_open()}
               onClick={() => setOpen(true)}
             >
